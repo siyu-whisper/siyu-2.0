@@ -1,10 +1,11 @@
 /**
  * ============================================================================
- * 私语 2.0 · 栖迟庭 (Siyu 2.0) — 双盲零知识真端到端加密 · 东方画廊级私密长椅
- * 架构：
+ * 私语 2.0 (Siyu 2.0) — 现代端到端私密即时通讯 (Signal / Telegram Secret Chat 级体验)
+ * 架构与核心特性：
  *   1. 双盲零知识派生：Public Route Topic Hash ≠ Private AES-GCM-256 Key
  *   2. WebRTC P2P DataChannel + 3x 公共 WSS 零知识密文流式重组 + 同源 BroadcastChannel
- *   3. 四季东方画廊主题 + 朱砂火漆单条即焚 + 双人同步夜雨声景 + 无痕散场纪念票根
+ *   3. 私密聊天核心体验：引用回复、双击/悬停表情回应、任意加密文件直传、图文混发预览、
+ *      多档阅后即焚倒计时 (5s/15s/30s/1m/5m)、防窥毛玻璃遮罩、双击 Esc 老板键备忘录伪装
  * ============================================================================
  */
 import { joinRoom as joinMqttRoom, selfId as rawTrysteroSelfId } from 'trystero/mqtt';
@@ -22,24 +23,22 @@ const PUBLIC_WSS_BROKERS = [
   'wss://test.mosquitto.org:8081/mqtt'
 ];
 
-// 四季东方画廊色盘定义
-const ORIENTAL_THEMES = [
-  { id: 'dusk-purple', name: '暮山黛紫', short: '黛紫', bg: '#EAE6F0', card: '#F4F1F8', accent: '#494266', text: '#262338' },
-  { id: 'ru-celadon', name: '宋瓷天青', short: '天青', bg: '#E4ECEC', card: '#F1F6F6', accent: '#2F6260', text: '#1E3132' },
-  { id: 'bamboo-ink', name: '松烟竹青', short: '竹青', bg: '#E6ECE6', card: '#F3F6F2', accent: '#3B5E49', text: '#1F2F25' },
-  { id: 'agarwood-night', name: '沉香夜宴', short: '夜宴', bg: '#16141F', card: '#211E2E', accent: '#D6B98C', text: '#ECE6F2' }
+// 清透晨光 / 深邃夜幕 双外观主题
+const IM_THEMES = [
+  { id: 'light', name: '晨光浅色', icon: '☀️' },
+  { id: 'dark', name: '深邃夜色', icon: '🌙' }
 ];
 let currentThemeIndex = 0;
 
-// 国风二字雅称池与专属莫兰迪印章配色
+// 简洁现代莫兰迪色盘与默认昵称池
 const POETIC_PROFILES = [
-  { alias: '听风', color: '#494266', bg: 'rgba(73, 66, 102, 0.12)' },
-  { alias: '枕月', color: '#3B6E6C', bg: 'rgba(59, 110, 108, 0.12)' },
+  { alias: '听风', color: '#4B5E9E', bg: 'rgba(75, 94, 158, 0.12)' },
+  { alias: '枕月', color: '#2E7D6F', bg: 'rgba(46, 125, 111, 0.12)' },
   { alias: '观云', color: '#565F8A', bg: 'rgba(86, 95, 138, 0.12)' },
-  { alias: '拾叶', color: '#825B45', bg: 'rgba(130, 91, 69, 0.12)' },
+  { alias: '拾叶', color: '#8C5E47', bg: 'rgba(140, 94, 71, 0.12)' },
   { alias: '眠雪', color: '#7A4E65', bg: 'rgba(122, 78, 101, 0.12)' },
-  { alias: '伴竹', color: '#4B6B53', bg: 'rgba(75, 107, 83, 0.12)' },
-  { alias: '知雨', color: '#48637A', bg: 'rgba(72, 99, 122, 0.12)' },
+  { alias: '伴竹', color: '#3E6E52', bg: 'rgba(62, 110, 82, 0.12)' },
+  { alias: '知雨', color: '#3E6887', bg: 'rgba(62, 104, 135, 0.12)' },
   { alias: '寻山', color: '#6E5A4F', bg: 'rgba(110, 90, 79, 0.12)' }
 ];
 
@@ -58,7 +57,7 @@ let selfId = rawTrysteroSelfId;
 function syncWindowMemoryState() {
   try {
     const list = Array.from(burnedRoomIds).slice(-50);
-    const themeId = ORIENTAL_THEMES[currentThemeIndex]?.id || 'dusk-purple';
+    const themeId = IM_THEMES[currentThemeIndex]?.id || 'light';
     window.name = `siyu2_mem:${JSON.stringify({ selfId, burned: list, themeId })}`;
   } catch {
     // 忽略异常
@@ -77,7 +76,7 @@ function syncWindowMemoryState() {
           parsed.burned.forEach((id) => burnedRoomIds.add(id));
         }
         if (typeof parsed.themeId === 'string') {
-          const idx = ORIENTAL_THEMES.findIndex((t) => t.id === parsed.themeId);
+          const idx = IM_THEMES.findIndex((t) => t.id === parsed.themeId);
           if (idx >= 0) currentThemeIndex = idx;
         }
       }
@@ -112,7 +111,7 @@ let maxRoomCapacity = 2;
 let selfJoinedAt = 0;
 let isSessionTerminated = false;
 
-// 专属长椅暗语 + 门牌盐值 + 风铃守候运行态
+// 专属长椅暗语 + 门牌盐值 + 上线提醒运行态
 let currentBenchPhrase = '';
 let currentBenchPin = '';
 let isCurrentBenchRoom = false;
@@ -121,28 +120,31 @@ let isWindChimeHung = false;
 let remotePeerChimeWaiting = false;
 let remoteChimePeerAlias = '';
 let titleFlashInterval = null;
-const DEFAULT_DOC_TITLE = '私语 2.0 · 栖迟庭 — 安静的聊聊心事';
+const DEFAULT_DOC_TITLE = '私语 2.0 — 零知识端到端私密即时通讯';
 let activeBenchProbeWs = null;
 let activeBenchProbeRoomId = null;
 
-// 私语 2.0 专属 ToC 状态：朱砂火漆、东方声景、防窥护盾、3秒告别缓冲、纪念票根统计
-let isWaxSealMode = false;
-const waxBurnTimers = new Map(); // msgId -> intervalId
-let currentSoundscape = 'off';   // 'off' | 'rain' | 'bamboo' | 'hearth' | 'bowl'
-let soundscapeEngine = null;
-let isPrivacyShieldEnabled = false;
+// 私语 2.0 现代私密 IM 状态：防窥遮罩、阅后即焚定时、引用回复、待发附件、老板键伪装、会话内检索
+let isWaxSealMode = false;          // true = 开启单条防窥毛玻璃遮罩
+let currentBurnTimerSeconds = 0;    // 0 = 关闭, 5 / 15 / 30 / 60 / 300 秒阅后即焚
+const waxBurnTimers = new Map();    // msgId -> intervalId
+let activeReplyTarget = null;       // { id, author, snippet }
+let stagedAttachment = null;        // { type: 'image'|'video'|'file', mediaDataUrl, fileName, fileSize, mimeType }
+let currentSearchKeyword = '';
+let unreadBelowCount = 0;
+let hasAutoCollapsedInviteForSession = false;
+let isPrivacyShieldActive = false;
+let lastEscPressAt = 0;
 let pendingFarewellTimer = null;
 let pendingFarewellMode = null;
-let pendingFarewellSec = 0;
 let lastTypingBroadcastAt = 0;
-let remotePresenceClearTimer = null;
+let remotePresenceHideTimer = null;
 let lastSessionSouvenir = {
   selfAlias: '听风',
   peerAlias: '枕月',
   durationMinutes: 1,
   messageCount: 0,
-  waxBurnedCount: 0,
-  soundscapeLabel: '夜雨清谈'
+  waxBurnedCount: 0
 };
 
 // 实时语音通话 / 高清视频连麦运行态（驻留内存）
@@ -171,7 +173,7 @@ let isSyntheticRecording = false;
 let currentPlayingAudio = null;
 let currentPlayingBoxEl = null;
 
-// 初始化当前用户的默认国风雅称
+// 初始化当前用户的默认昵称
 function pickInitialProfile(seedStr) {
   let hash = 0;
   for (let i = 0; i < seedStr.length; i++) {
@@ -209,6 +211,8 @@ const benchModalEl = document.getElementById('bench-modal');
 const closeBenchModalBtn = document.getElementById('close-bench-modal-btn');
 const cancelBenchModalBtn = document.getElementById('cancel-bench-modal-btn');
 const benchPhraseInputEl = document.getElementById('bench-phrase-input');
+const benchPinInputEl = document.getElementById('bench-pin-input');
+const randomPinBtn = document.getElementById('random-pin-btn');
 const benchProbeBoxEl = document.getElementById('bench-probe-box');
 const benchProbeTextEl = document.getElementById('bench-probe-text');
 const confirmBenchEnterBtn = document.getElementById('confirm-bench-enter-btn');
@@ -233,6 +237,7 @@ const windChimeBtnTextEl = document.getElementById('wind-chime-btn-text');
 const breezeArrivalPillEl = document.getElementById('breeze-arrival-pill');
 const breezeArrivalTextEl = document.getElementById('breeze-arrival-text');
 const inviteFormatHintEl = document.getElementById('invite-format-hint');
+const copyPoeticTokenBtn = document.getElementById('copy-poetic-token-btn');
 
 const callInviteBannerEl = document.getElementById('call-invite-banner');
 const callInviteTextEl = document.getElementById('call-invite-text');
@@ -261,6 +266,24 @@ const callRemoteAudioEl = document.getElementById('call-remote-audio');
 
 const messageListEl = document.getElementById('message-list');
 const emptyChatHintEl = document.getElementById('empty-chat-hint');
+const scrollBottomBtn = document.getElementById('scroll-bottom-btn');
+const unreadFloatCountEl = document.getElementById('unread-float-count');
+
+const replyPreviewBarEl = document.getElementById('reply-preview-bar');
+const replyPreviewAuthorEl = document.getElementById('reply-preview-author');
+const replyPreviewTextEl = document.getElementById('reply-preview-text');
+const cancelReplyBtn = document.getElementById('cancel-reply-btn');
+
+const attachmentStagingBarEl = document.getElementById('attachment-staging-bar');
+const stagingThumbImgEl = document.getElementById('staging-thumb-img');
+const stagingFileIconEl = document.getElementById('staging-file-icon');
+const stagingFileNameEl = document.getElementById('staging-file-name');
+const stagingFileSizeEl = document.getElementById('staging-file-size');
+const cancelStagingBtn = document.getElementById('cancel-staging-btn');
+
+const mediaTransferBarEl = document.getElementById('media-transfer-bar');
+const mediaTransferTextEl = document.getElementById('media-transfer-text');
+const mediaTransferFillEl = document.getElementById('media-transfer-fill');
 
 const composerNormalRowEl = document.getElementById('composer-normal-row');
 const composerRecordingRowEl = document.getElementById('composer-recording-row');
@@ -269,6 +292,8 @@ const imagePickBtn = document.getElementById('image-pick-btn');
 const imageFileInput = document.getElementById('image-file-input');
 const videoPickBtn = document.getElementById('video-pick-btn');
 const videoFileInput = document.getElementById('video-file-input');
+const filePickBtn = document.getElementById('file-pick-btn');
+const genericFileInput = document.getElementById('generic-file-input');
 const voiceCallBtn = document.getElementById('voice-call-btn');
 const videoCallBtn = document.getElementById('video-call-btn');
 const messageInputWrapEl = document.getElementById('message-input-wrap');
@@ -288,41 +313,31 @@ const imageLightboxEl = document.getElementById('image-lightbox');
 const lightboxImgEl = document.getElementById('lightbox-img');
 const toastContainerEl = document.getElementById('toast-container');
 
-// 私语 2.0 新增 DOM 引用
-const landingThemeCycleBtn = document.getElementById('landing-theme-cycle-btn');
-const landingThemeLabelEl = document.getElementById('landing-theme-label');
-const chatThemeBtn = document.getElementById('chat-theme-btn');
-const chatThemeLabelEl = document.getElementById('chat-theme-label');
+// 私语 2.0 现代私密 IM 专属控件引用
+const landingThemeBtn = document.getElementById('landing-theme-btn');
+const chatThemeCycleBtn = document.getElementById('chat-theme-cycle-btn');
 const pasteTokenQuickBtn = document.getElementById('paste-token-quick-btn');
-const zkProofBtn = document.getElementById('zk-proof-btn');
+const zkProofBadgeBtn = document.getElementById('zk-proof-badge-btn');
+const burnTimerSelectEl = document.getElementById('burn-timer-select');
+const toggleSearchBtn = document.getElementById('toggle-search-btn');
+const chatSearchBarEl = document.getElementById('chat-search-bar');
+const chatSearchInputEl = document.getElementById('chat-search-input');
+const chatSearchCountEl = document.getElementById('chat-search-count');
+const closeSearchBtn = document.getElementById('close-search-btn');
 const privacyShieldBtn = document.getElementById('privacy-shield-btn');
-const privacyShieldBtnLabelEl = document.getElementById('privacy-shield-btn-label');
 const privacyShieldOverlayEl = document.getElementById('privacy-shield-overlay');
-const unlockShieldBtn = document.getElementById('unlock-shield-btn');
+const exitDisguiseBtn = document.getElementById('exit-disguise-btn');
 const farewellConfirmBarEl = document.getElementById('farewell-confirm-bar');
-const farewellConfirmIconEl = document.getElementById('farewell-confirm-icon');
 const farewellConfirmTextEl = document.getElementById('farewell-confirm-text');
-const cancelFarewellBtn = document.getElementById('cancel-farewell-btn');
-const executeFarewellNowBtn = document.getElementById('execute-farewell-now-btn');
-const openCardStudioBtn = document.getElementById('open-card-studio-btn');
+const farewellCancelBtn = document.getElementById('farewell-cancel-btn');
 const poeticPresenceBarEl = document.getElementById('poetic-presence-bar');
 const poeticPresenceTextEl = document.getElementById('poetic-presence-text');
 const waxSealToggleBtn = document.getElementById('wax-seal-toggle-btn');
-const sendMsgBtnLabelEl = document.getElementById('send-msg-btn-label');
-const benchPinInputEl = document.getElementById('bench-pin-input');
-const randomPinBtn = document.getElementById('random-pin-btn');
-const cardStudioModalEl = document.getElementById('card-studio-modal');
-const closeCardStudioBtn = document.getElementById('close-card-studio-btn');
-const invitationPosterCanvas = document.getElementById('invitation-poster-canvas');
-const poeticInviteTokenTextEl = document.getElementById('poetic-invite-token-text');
-const copyPoeticTokenBtn = document.getElementById('copy-poetic-token-btn');
-const downloadPosterBtn = document.getElementById('download-poster-btn');
 const zkInspectorModalEl = document.getElementById('zk-inspector-modal');
 const closeZkModalBtn = document.getElementById('close-zk-modal-btn');
-const okZkModalBtn = document.getElementById('ok-zk-modal-btn');
-const zkPublicTopicValEl = document.getElementById('zk-public-topic-val');
-const zkKeyFpValEl = document.getElementById('zk-key-fp-val');
-const zkTransportStatusValEl = document.getElementById('zk-transport-status-val');
+const zkRouteTopicValEl = document.getElementById('zk-route-topic-val');
+const zkKeyFingerprintValEl = document.getElementById('zk-key-fingerprint-val');
+const zkSampleCiphertextValEl = document.getElementById('zk-sample-ciphertext-val');
 const ticketDateStrEl = document.getElementById('ticket-date-str');
 const ticketPeersLineEl = document.getElementById('ticket-peers-line');
 const ticketStatsLineEl = document.getElementById('ticket-stats-line');
@@ -886,6 +901,7 @@ function enterRoom(roomId, { isCreator = false, isBenchRoom = false, benchPhrase
   isSessionTerminated = false;
   activeRoomId = roomId;
   activePublicRouteId = null;
+  hasAutoCollapsedInviteForSession = false;
   isCurrentBenchRoom = Boolean(isBenchRoom || roomId.startsWith('bench_'));
   currentBenchPhrase = benchPhrase || (isCurrentBenchRoom ? currentBenchPhrase : '');
   currentBenchPin = benchPin || (isCurrentBenchRoom ? currentBenchPin : '');
@@ -893,8 +909,12 @@ function enterRoom(roomId, { isCreator = false, isBenchRoom = false, benchPhrase
   remotePeerChimeWaiting = false;
   remoteChimePeerAlias = '';
   updateWindChimeButtonUI();
+  clearActiveReplyTarget();
+  clearStagedAttachment();
   if (breezeArrivalPillEl) breezeArrivalPillEl.classList.add('hidden');
   if (poeticPresenceBarEl) poeticPresenceBarEl.classList.add('hidden');
+  if (chatSearchBarEl) chatSearchBarEl.classList.add('hidden');
+  currentSearchKeyword = '';
 
   selfJoinedAt = isCreator ? Date.now() - 10 : Date.now();
   roomCryptoKeyPromise = deriveRoomAesKey(roomId);
@@ -928,12 +948,12 @@ function enterRoom(roomId, { isCreator = false, isBenchRoom = false, benchPhrase
   chatViewEl.classList.remove('hidden');
 
   if (inviteTagBadgeEl) {
-    inviteTagBadgeEl.textContent = isCurrentBenchRoom ? '长椅' : '密函';
+    inviteTagBadgeEl.textContent = isCurrentBenchRoom ? '暗语会话' : '邀请链接';
   }
   inviteLinkInputEl.value = inviteUrl;
   inviteFormatHintEl.textContent = isCurrentBenchRoom
-    ? `专属长椅${currentBenchPhrase ? `「${currentBenchPhrase}${currentBenchPin ? ` #${currentBenchPin}` : ''}」` : ''} · 双盲零知识保护中`
-    : `双盲密函已就绪 · 公共中继仅见单向路由摘要，无法窥探密钥`;
+    ? `专属暗语会话${currentBenchPhrase ? `「${currentBenchPhrase}${currentBenchPin ? ` #${currentBenchPin}` : ''}」` : ''} · 对方上线后此栏将自动收起`
+    : `复制上方链接发给对方即可加入 · 对方加入后此邀请抽屉将自动折叠`;
   inviteBarEl.classList.remove('hidden');
 
   updateConnectionStatusUI();
@@ -1020,7 +1040,7 @@ function buildHelloPacket(kind = 'hello') {
     maxCapacity: maxRoomCapacity,
     admittedIds: Array.from(roomParticipants.keys()),
     msgCount: messages.length,
-    soundscape: currentSoundscape
+    burnTimerSeconds: currentBurnTimerSeconds
   };
 }
 
@@ -1065,7 +1085,7 @@ function handlePeerDeparture(peerId) {
 }
 
 /**
- * 统一处理所有通道收到的信封（含双盲握手、火漆单条即焚、双人声景同步、诗意存在感、全员销毁）
+ * 统一处理所有通道收到的信封（含双盲握手、阅后即焚定时、表情回应、全员销毁）
  */
 function handleEnvelopePacket(packet) {
   if (!packet || packet.senderId === selfId || isSessionTerminated) return;
@@ -1147,6 +1167,9 @@ function handleEnvelopePacket(packet) {
         if (maxPeersSelectEl) maxPeersSelectEl.value = String(maxRoomCapacity);
       }
     }
+    if (typeof packet.burnTimerSeconds === 'number' && packet.burnTimerSeconds >= 0 && currentBurnTimerSeconds === 0) {
+      applyBurnTimerSetting(packet.burnTimerSeconds, { notifyPeer: false, silentToast: true });
+    }
 
     pruneStaleParticipants();
     const isExistingPeer = roomParticipants.has(packet.senderId);
@@ -1156,10 +1179,6 @@ function handleEnvelopePacket(packet) {
     }
 
     admitAndRegisterPeer(packet.senderId, packet.profile, packet.joinedAt);
-
-    if (packet.soundscape && packet.soundscape !== 'off' && currentSoundscape === 'off') {
-      applyOrientalSoundscape(packet.soundscape, { notifyPeer: false, silentToast: true });
-    }
 
     if (packet.kind === 'hello') {
       broadcastEnvelopePacket(buildHelloPacket('hello-ack'));
@@ -1191,13 +1210,15 @@ function handleEnvelopePacket(packet) {
   } else if (packet.kind === 'profile-update' && packet.profile) {
     admitAndRegisterPeer(packet.senderId, packet.profile, packet.joinedAt);
     refreshAllMessagesInDOM();
-  } else if (packet.kind === 'soundscape-sync' && packet.sound) {
-    applyOrientalSoundscape(packet.sound, {
+  } else if (packet.kind === 'burn-timer-sync' && typeof packet.seconds === 'number') {
+    applyBurnTimerSetting(packet.seconds, {
       notifyPeer: false,
       peerAlias: packet.alias || '对方'
     });
+  } else if (packet.kind === 'msg-reaction' && packet.msgId && packet.emoji) {
+    applyMessageReaction(packet.msgId, packet.emoji, packet.senderAlias || 'TA', { notifyPeer: false });
   } else if (packet.kind === 'poetic-presence') {
-    showRemotePoeticPresence(packet.alias || '对方', packet.action || 'typing');
+    handleRemotePoeticPresence(packet.alias || '对方', packet.action || 'typing');
   } else if (packet.kind === 'wax-burned' && packet.msgId) {
     burnWaxMessageById(packet.msgId, { notifyPeer: false });
   } else if (packet.kind === 'call-invite') {
@@ -1250,9 +1271,15 @@ function admitAndRegisterPeer(peerId, profile, joinedAt) {
   });
   updateConnectionStatusUI();
 
+  // 对方加入后自动收起邀请抽屉，把 100% 屏幕留给丝滑对话
+  if (!hasAutoCollapsedInviteForSession && inviteBarEl) {
+    hasAutoCollapsedInviteForSession = true;
+    inviteBarEl.classList.add('hidden');
+  }
+
   if (!wasConnected) {
     const peerAlias = roomParticipants.get(peerId)?.alias || '对方';
-    showToast(`🎐 微风已至 · TA（${peerAlias}）正候你 (${getAdmittedParticipantCount()}/${maxRoomCapacity})`);
+    showToast(`🟢 ${peerAlias} 已加入加密会话 (${getAdmittedParticipantCount()}/${maxRoomCapacity})`);
   }
 }
 
@@ -1285,13 +1312,20 @@ function syncInMemoryHistoryToPeers() {
     id: m.id,
     type: m.type,
     text: m.text,
+    caption: m.caption || '',
     mediaDataUrl: m.mediaDataUrl,
+    fileName: m.fileName || '',
+    fileSize: m.fileSize || 0,
+    mimeType: m.mimeType || '',
     duration: m.duration,
     timestamp: m.timestamp,
     edited: Boolean(m.edited),
     revoked: Boolean(m.revoked),
     waxSeal: Boolean(m.waxSeal),
     waxBurned: Boolean(m.waxBurned),
+    burnSeconds: Number(m.burnSeconds) || 0,
+    replyTo: m.replyTo || null,
+    reactions: m.reactions || {},
     originSenderId: m.originSenderId || (m.direction === 'sent' ? selfId : 'peer'),
     senderAlias: m.senderAlias || myProfile.alias,
     senderColor: m.senderColor || myProfile.color,
@@ -1319,20 +1353,27 @@ function handleIncomingHistorySync(items) {
         id: item.id,
         type: item.type || 'text',
         text: item.text || '',
+        caption: item.caption || '',
         mediaDataUrl: item.mediaDataUrl || '',
+        fileName: item.fileName || '',
+        fileSize: item.fileSize || 0,
+        mimeType: item.mimeType || '',
         duration: item.duration || 0,
         timestamp: item.timestamp || Date.now(),
         direction,
         originSenderId: item.originSenderId || 'peer',
         senderAlias: item.senderAlias || '旅人',
-        senderColor: item.senderColor || '#3B6E6C',
-        senderBg: item.senderBg || 'rgba(59, 110, 108, 0.12)',
+        senderColor: item.senderColor || '#2E7D6F',
+        senderBg: item.senderBg || 'rgba(46, 125, 111, 0.12)',
         read: direction === 'sent',
         readAckSent: false,
         edited: Boolean(item.edited),
         revoked: Boolean(item.revoked),
         waxSeal: Boolean(item.waxSeal),
-        waxBurned: Boolean(item.waxBurned)
+        waxBurned: Boolean(item.waxBurned),
+        burnSeconds: Number(item.burnSeconds) || 0,
+        replyTo: item.replyTo || null,
+        reactions: item.reactions || {}
       };
       messages.push(record);
       renderSingleMessageToDOM(record);
@@ -1610,25 +1651,27 @@ function updateConnectionStatusUI() {
   if (isConnected) {
     connectionBadgeEl.classList.remove('status-waiting');
     connectionBadgeEl.classList.add('status-connected');
-    connectionStatusTextEl.textContent = `微风已至 · TA 正候你 (${count}/${maxRoomCapacity})`;
+    const otherPeer = Array.from(roomParticipants.values()).find((p) => p.id !== selfId);
+    const peerLabel = otherPeer?.alias ? `${otherPeer.alias} 在线` : '对方已在线';
+    connectionStatusTextEl.textContent = `${peerLabel} (${count}/${maxRoomCapacity})`;
     if (breezeArrivalPillEl && breezeArrivalTextEl) {
-      breezeArrivalTextEl.textContent = '微风已至 · TA 正候你';
+      breezeArrivalTextEl.textContent = `${peerLabel} · E2EE 直连`;
       breezeArrivalPillEl.classList.remove('hidden');
     }
   } else if (remotePeerChimeWaiting) {
     connectionBadgeEl.classList.remove('status-waiting');
     connectionBadgeEl.classList.add('status-connected');
-    connectionStatusTextEl.textContent = `微风已至 · TA 正候你 (${count}/${maxRoomCapacity})`;
+    connectionStatusTextEl.textContent = `对方正候你 (${count}/${maxRoomCapacity})`;
   } else {
     connectionBadgeEl.classList.remove('status-connected');
     connectionBadgeEl.classList.add('status-waiting');
-    connectionStatusTextEl.textContent = `等待对方加入 (${count}/${maxRoomCapacity})`;
+    connectionStatusTextEl.textContent = `等待加入 (${count}/${maxRoomCapacity})`;
   }
 }
 
 /**
  * ============================================================================
- * 六、消息收发、撤回、文字修改重刷、未读(×)/已读(✓)回执（纯内存 `messages` 数组驻留）
+ * 六、消息收发、引用回复、表情回应、加密文件卡片、阅后即焚与防窥遮罩
  * ============================================================================
  */
 function createMessageId() {
@@ -1636,26 +1679,162 @@ function createMessageId() {
   return `${Date.now().toString(36)}-${rand[0].toString(36)}${rand[1].toString(36)}`;
 }
 
+function formatTimeHHMM(ts) {
+  const d = new Date(ts || Date.now());
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatFileSizeHuman(bytes) {
+  const b = Number(bytes) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function getMessagePreviewSnippet(msg) {
+  if (!msg) return '';
+  if (msg.revoked || msg.waxBurned) return '[已销毁消息]';
+  if (msg.type === 'image') return `[图片] ${msg.caption || msg.text || ''}`.trim();
+  if (msg.type === 'video') return `[视频] ${msg.caption || msg.text || ''}`.trim();
+  if (msg.type === 'voice') return `[语音 ${msg.duration || 1}″]`;
+  if (msg.type === 'file') return `[文件: ${msg.fileName || '加密附件'}]`;
+  return (msg.text || '').slice(0, 60);
+}
+
+function setActiveReplyTarget(msg) {
+  if (!msg || msg.revoked || msg.waxBurned) return;
+  const senderProfile = getSenderDisplayProfile(
+    msg.originSenderId,
+    msg.senderAlias,
+    msg.senderColor,
+    msg.senderBg
+  );
+  activeReplyTarget = {
+    id: msg.id,
+    author: senderProfile.alias || '对方',
+    snippet: getMessagePreviewSnippet(msg)
+  };
+  if (replyPreviewBarEl && replyPreviewAuthorEl && replyPreviewTextEl) {
+    replyPreviewAuthorEl.textContent = `回复 @${activeReplyTarget.author}`;
+    replyPreviewTextEl.textContent = activeReplyTarget.snippet;
+    replyPreviewBarEl.classList.remove('hidden');
+  }
+  if (messageInputEl) messageInputEl.focus();
+}
+
+function clearActiveReplyTarget() {
+  activeReplyTarget = null;
+  if (replyPreviewBarEl) {
+    replyPreviewBarEl.classList.add('hidden');
+  }
+}
+
+function setStagedAttachment(attachment) {
+  stagedAttachment = attachment;
+  if (!attachmentStagingBarEl) return;
+  if (!attachment) {
+    attachmentStagingBarEl.classList.add('hidden');
+    return;
+  }
+  attachmentStagingBarEl.classList.remove('hidden');
+  if (stagingFileNameEl) stagingFileNameEl.textContent = attachment.fileName || '加密媒体';
+  if (stagingFileSizeEl) {
+    stagingFileSizeEl.textContent = `${formatFileSizeHuman(attachment.fileSize || 0)} · 可继续输入文字说明并按回车一并发送`;
+  }
+  if (attachment.type === 'image' && attachment.mediaDataUrl && stagingThumbImgEl) {
+    stagingThumbImgEl.src = attachment.mediaDataUrl;
+    stagingThumbImgEl.classList.remove('hidden');
+    if (stagingFileIconEl) stagingFileIconEl.classList.add('hidden');
+  } else {
+    if (stagingThumbImgEl) {
+      stagingThumbImgEl.src = '';
+      stagingThumbImgEl.classList.add('hidden');
+    }
+    if (stagingFileIconEl) {
+      stagingFileIconEl.textContent = attachment.type === 'video' ? '🎬' : '📎';
+      stagingFileIconEl.classList.remove('hidden');
+    }
+  }
+  if (messageInputEl) messageInputEl.focus();
+}
+
+function clearStagedAttachment() {
+  stagedAttachment = null;
+  if (attachmentStagingBarEl) {
+    attachmentStagingBarEl.classList.add('hidden');
+  }
+  if (stagingThumbImgEl) {
+    stagingThumbImgEl.src = '';
+    stagingThumbImgEl.classList.add('hidden');
+  }
+}
+
+function showMediaTransferProgress(label, percent) {
+  if (!mediaTransferBarEl || !mediaTransferTextEl || !mediaTransferFillEl) return;
+  mediaTransferBarEl.classList.remove('hidden');
+  mediaTransferTextEl.textContent = label;
+  mediaTransferFillEl.style.width = `${Math.min(100, Math.max(5, percent))}%`;
+}
+
+function hideMediaTransferProgress() {
+  if (!mediaTransferBarEl) return;
+  mediaTransferBarEl.classList.add('hidden');
+  if (mediaTransferFillEl) mediaTransferFillEl.style.width = '0%';
+}
+
+function isMessageListNearBottom() {
+  if (!messageListEl) return true;
+  return messageListEl.scrollHeight - messageListEl.scrollTop - messageListEl.clientHeight < 90;
+}
+
+function updateUnreadScrollPillUI() {
+  if (!scrollBottomBtn || !unreadFloatCountEl) return;
+  if (unreadBelowCount > 0 && !isMessageListNearBottom()) {
+    unreadFloatCountEl.textContent = `${unreadBelowCount} 条新消息`;
+    scrollBottomBtn.classList.remove('hidden');
+  } else {
+    unreadBelowCount = 0;
+    scrollBottomBtn.classList.add('hidden');
+  }
+}
+
+function scrollToBottomSmooth() {
+  if (!messageListEl) return;
+  messageListEl.scrollTo({ top: messageListEl.scrollHeight, behavior: 'smooth' });
+  unreadBelowCount = 0;
+  updateUnreadScrollPillUI();
+}
+
 function dispatchOutgoingMessage(rawPayload) {
   if (!activeRoomId || isSessionTerminated) return;
 
   const useWax = Boolean(rawPayload.waxSeal ?? isWaxSealMode);
+  const burnSec = Number(rawPayload.burnSeconds ?? currentBurnTimerSeconds) || 0;
+  const replySnapshot = rawPayload.replyTo || activeReplyTarget || null;
 
   const payload = {
     id: createMessageId(),
     type: rawPayload.type || 'text',
     text: rawPayload.text || '',
+    caption: rawPayload.caption || '',
     mediaDataUrl: rawPayload.mediaDataUrl || '',
+    fileName: rawPayload.fileName || '',
+    fileSize: rawPayload.fileSize || 0,
+    mimeType: rawPayload.mimeType || '',
     duration: rawPayload.duration || 0,
     timestamp: rawPayload.timestamp || Date.now(),
     waxSeal: useWax,
     waxBurned: false,
+    burnSeconds: burnSec,
+    replyTo: replySnapshot,
+    reactions: {},
     originSenderId: selfId,
     senderAlias: myProfile.alias,
     senderColor: myProfile.color,
     senderBg: myProfile.bg
   };
 
+  clearActiveReplyTarget();
   processedMessageIds.add(payload.id);
 
   const localRecord = {
@@ -1666,7 +1845,7 @@ function dispatchOutgoingMessage(rawPayload) {
     revoked: false
   };
   messages.push(localRecord);
-  renderSingleMessageToDOM(localRecord);
+  renderSingleMessageToDOM(localRecord, { forceScroll: true });
 
   broadcastEnvelopePacket({
     kind: 'message',
@@ -1694,24 +1873,65 @@ function handleIncomingMessage(payload) {
     id: msgId,
     type: payload.type || 'text',
     text: payload.text || '',
+    caption: payload.caption || '',
     mediaDataUrl: payload.mediaDataUrl || '',
+    fileName: payload.fileName || '',
+    fileSize: payload.fileSize || 0,
+    mimeType: payload.mimeType || '',
     duration: payload.duration || 0,
     timestamp: payload.timestamp || Date.now(),
     waxSeal: Boolean(payload.waxSeal),
     waxBurned: Boolean(payload.waxBurned),
+    burnSeconds: Number(payload.burnSeconds) || 0,
+    replyTo: payload.replyTo || null,
+    reactions: payload.reactions || {},
     direction: 'received',
     originSenderId: senderId,
     senderAlias: payload.senderAlias || '旅人',
-    senderColor: payload.senderColor || '#3B6E6C',
-    senderBg: payload.senderBg || 'rgba(59, 110, 108, 0.12)',
+    senderColor: payload.senderColor || '#2E7D6F',
+    senderBg: payload.senderBg || 'rgba(46, 125, 111, 0.12)',
     readAckSent: false,
     edited: false,
     revoked: false
   };
 
   messages.push(receivedRecord);
-  renderSingleMessageToDOM(receivedRecord);
+  renderSingleMessageToDOM(receivedRecord, { forceScroll: false });
   acknowledgeUnreadReceivedMessages();
+}
+
+function applyMessageReaction(msgId, emoji, senderAlias, { notifyPeer = true } = {}) {
+  const msg = messages.find((m) => m.id === msgId);
+  if (!msg || msg.revoked || msg.waxBurned) return;
+  if (!msg.reactions || typeof msg.reactions !== 'object') {
+    msg.reactions = {};
+  }
+  const actor = senderAlias || myProfile.alias || 'TA';
+  const currentList = Array.isArray(msg.reactions[emoji]) ? msg.reactions[emoji] : [];
+  const idx = currentList.indexOf(actor);
+  if (idx >= 0) {
+    currentList.splice(idx, 1);
+    if (currentList.length === 0) {
+      delete msg.reactions[emoji];
+    } else {
+      msg.reactions[emoji] = currentList;
+    }
+  } else {
+    currentList.push(actor);
+    msg.reactions[emoji] = currentList;
+  }
+
+  refreshMessageRowInDOM(msg);
+
+  if (notifyPeer) {
+    broadcastEnvelopePacket({
+      kind: 'msg-reaction',
+      senderId: selfId,
+      senderAlias: actor,
+      msgId,
+      emoji
+    });
+  }
 }
 
 function burnWaxMessageById(msgId, { notifyPeer = true } = {}) {
@@ -1731,7 +1951,9 @@ function burnWaxMessageById(msgId, { notifyPeer = true } = {}) {
   }
 
   msg.text = '';
+  msg.caption = '';
   msg.mediaDataUrl = '';
+  msg.fileName = '';
   msg.duration = 0;
   msg.waxBurned = true;
   lastSessionSouvenir.waxBurnedCount += 1;
@@ -1747,12 +1969,15 @@ function burnWaxMessageById(msgId, { notifyPeer = true } = {}) {
   }
 }
 
-function startWaxMessageBurnCountdown(msgId, seconds = 5) {
+function startWaxMessageBurnCountdown(msgId, seconds = 10) {
   if (waxBurnTimers.has(msgId)) return;
   const msg = messages.find((m) => m.id === msgId);
   if (!msg || msg.waxBurned || msg.revoked) return;
 
-  msg.waxRemainingSec = seconds;
+  const initialSec = Math.max(3, Number(seconds) || 10);
+  msg.waxRemainingSec = initialSec;
+  refreshMessageRowInDOM(msg);
+
   const timerId = setInterval(() => {
     const current = messages.find((m) => m.id === msgId);
     if (!current || current.waxBurned || current.revoked) {
@@ -1760,12 +1985,13 @@ function startWaxMessageBurnCountdown(msgId, seconds = 5) {
       waxBurnTimers.delete(msgId);
       return;
     }
-    current.waxRemainingSec = Math.max(0, (current.waxRemainingSec ?? seconds) - 1);
+    current.waxRemainingSec = Math.max(0, (current.waxRemainingSec ?? initialSec) - 1);
     const cdEl = messageListEl.querySelector(
       `.msg-row[data-msg-id="${CSS.escape(msgId)}"] .wax-countdown-pill`
     );
     if (cdEl) {
-      cdEl.textContent = `🔥 火漆已启封 · ${current.waxRemainingSec}s 后化作飞灰`;
+      cdEl.classList.remove('hidden');
+      cdEl.textContent = `🔥 ${current.waxRemainingSec}s`;
     }
     if (current.waxRemainingSec <= 0) {
       clearInterval(timerId);
@@ -1786,6 +2012,9 @@ function acknowledgeUnreadReceivedMessages({ forceResendAll = false } = {}) {
     if (msg.direction === 'received' && !msg.revoked && (forceResendAll || !msg.readAckSent)) {
       msg.readAckSent = true;
       idsToAck.push(msg.id);
+      if (msg.burnSeconds > 0 && !msg.waxSeal && !waxBurnTimers.has(msg.id)) {
+        startWaxMessageBurnCountdown(msg.id, msg.burnSeconds);
+      }
     }
   }
 
@@ -1804,7 +2033,11 @@ function applyReadReceiptIds(ids) {
   for (const msg of messages) {
     if (msg.direction === 'sent' && idSet.has(msg.id) && !msg.read) {
       msg.read = true;
-      refreshMessageRowInDOM(msg);
+      if (msg.burnSeconds > 0 && !msg.waxSeal && !waxBurnTimers.has(msg.id)) {
+        startWaxMessageBurnCountdown(msg.id, msg.burnSeconds);
+      } else {
+        refreshMessageRowInDOM(msg);
+      }
     }
   }
 }
@@ -1821,7 +2054,9 @@ function revokeMessageById(msgId, { notifyPeer = true } = {}) {
   }
 
   msg.text = '';
+  msg.caption = '';
   msg.mediaDataUrl = '';
+  msg.fileName = '';
   msg.duration = 0;
   msg.revoked = true;
 
@@ -1856,17 +2091,25 @@ function applyMessageEditById(msgId, newText, { notifyPeer = true } = {}) {
   }
 }
 
-function renderSingleMessageToDOM(msg) {
+function renderSingleMessageToDOM(msg, { forceScroll = false } = {}) {
   if (emptyChatHintEl && emptyChatHintEl.parentNode === messageListEl) {
     emptyChatHintEl.remove();
   }
 
+  const wasNearBottom = isMessageListNearBottom();
   const rowEl = document.createElement('div');
   rowEl.dataset.msgId = msg.id;
   populateMessageRowElement(rowEl, msg);
 
   messageListEl.appendChild(rowEl);
-  messageListEl.scrollTop = messageListEl.scrollHeight;
+  if (forceScroll || wasNearBottom) {
+    messageListEl.scrollTop = messageListEl.scrollHeight;
+    unreadBelowCount = 0;
+    updateUnreadScrollPillUI();
+  } else {
+    unreadBelowCount += 1;
+    updateUnreadScrollPillUI();
+  }
 }
 
 function refreshMessageRowInDOM(msg) {
@@ -1881,8 +2124,21 @@ function refreshAllMessagesInDOM() {
   }
 }
 
+function scrollToAndHighlightMessage(targetMsgId) {
+  if (!targetMsgId || !messageListEl) return;
+  const targetRow = messageListEl.querySelector(`.msg-row[data-msg-id="${CSS.escape(targetMsgId)}"]`);
+  if (!targetRow) {
+    showToast('原消息不在当前视野或已被销毁');
+    return;
+  }
+  targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  targetRow.classList.remove('msg-highlight-flash');
+  void targetRow.offsetWidth;
+  targetRow.classList.add('msg-highlight-flash');
+}
+
 /**
- * 渲染单条消息行（支持朱砂火漆密函长按启封 5 秒即焚）
+ * 渲染单条消息行（含引用块、加密文件卡片、图文混排、双击/悬停回应、阅后即焚倒计时、防窥遮罩）
  */
 function populateMessageRowElement(rowEl, msg) {
   rowEl.replaceChildren();
@@ -1898,7 +2154,7 @@ function populateMessageRowElement(rowEl, msg) {
     rowEl.className = 'msg-row msg-is-revoked';
     const ashPill = document.createElement('div');
     ashPill.className = 'msg-wax-burned-ash';
-    ashPill.textContent = `🧧 一封朱砂火漆密语已阅后化作飞灰`;
+    ashPill.textContent = `🔥 一条阅后即焚消息已自动销毁`;
     rowEl.appendChild(ashPill);
     return;
   }
@@ -1908,40 +2164,108 @@ function populateMessageRowElement(rowEl, msg) {
     const pillEl = document.createElement('div');
     pillEl.className = 'msg-revoked-pill';
     pillEl.textContent = msg.direction === 'sent'
-      ? `你（${senderProfile.alias}）撤回了一条私语`
-      : `${senderProfile.alias} 撤回了一条私语`;
+      ? `你撤回了一条消息`
+      : `${senderProfile.alias} 撤回了一条消息`;
     rowEl.appendChild(pillEl);
     return;
   }
 
-  rowEl.className = `msg-row ${msg.direction === 'sent' ? 'msg-sent' : 'msg-received'}`;
+  const matchesSearch = !currentSearchKeyword ||
+    (msg.text && msg.text.toLowerCase().includes(currentSearchKeyword)) ||
+    (msg.caption && msg.caption.toLowerCase().includes(currentSearchKeyword)) ||
+    (msg.fileName && msg.fileName.toLowerCase().includes(currentSearchKeyword));
+
+  rowEl.className = `msg-row ${msg.direction === 'sent' ? 'msg-sent' : 'msg-received'}${matchesSearch ? '' : ' hidden'}`;
 
   const sealEl = document.createElement('div');
   sealEl.className = 'msg-sender-seal';
   sealEl.style.color = senderProfile.color;
   sealEl.style.background = senderProfile.bg;
   sealEl.innerHTML = `<span class="seal-dot" style="background:${senderProfile.color}"></span><span class="seal-name"></span>`;
+  const modeTags = [];
+  if (msg.waxSeal) modeTags.push('👁️防窥');
+  if (msg.burnSeconds > 0) modeTags.push(`🔥${msg.burnSeconds}s`);
+  const tagSuffix = modeTags.length > 0 ? ` · ${modeTags.join(' ')}` : '';
   sealEl.querySelector('.seal-name').textContent = msg.direction === 'sent'
-    ? `${senderProfile.alias} · 我${msg.waxSeal ? ' · 🧧火漆' : ''}`
-    : `${senderProfile.alias}${msg.waxSeal ? ' · 🧧火漆' : ''}`;
+    ? `${senderProfile.alias}${tagSuffix}`
+    : `${senderProfile.alias}${tagSuffix}`;
   rowEl.appendChild(sealEl);
 
   const bubbleEl = document.createElement('div');
   bubbleEl.className = `msg-bubble msg-type-${msg.type || 'text'}`;
 
+  // 悬停快捷操作栏（回应 ❤️ 👍 🔥 😂 + ↩ 回复）
+  const hoverToolbar = document.createElement('div');
+  hoverToolbar.className = 'msg-hover-toolbar';
+  ['❤️', '👍', '🔥', '😂'].forEach((emoji) => {
+    const reactBtn = document.createElement('button');
+    reactBtn.type = 'button';
+    reactBtn.className = 'hover-tool-btn';
+    reactBtn.title = `回应 ${emoji}`;
+    reactBtn.textContent = emoji;
+    reactBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyMessageReaction(msg.id, emoji, myProfile.alias, { notifyPeer: true });
+    });
+    hoverToolbar.appendChild(reactBtn);
+  });
+  const replyBtn = document.createElement('button');
+  replyBtn.type = 'button';
+  replyBtn.className = 'hover-tool-btn';
+  replyBtn.title = '引用回复此消息';
+  replyBtn.textContent = '↩';
+  replyBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setActiveReplyTarget(msg);
+  });
+  hoverToolbar.appendChild(replyBtn);
+  bubbleEl.appendChild(hoverToolbar);
+
+  // 双击气泡快捷点亮 ❤️
+  bubbleEl.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button, input, video, a')) return;
+    applyMessageReaction(msg.id, '❤️', myProfile.alias, { notifyPeer: true });
+  });
+
   const innerContentWrap = document.createElement('div');
-  if (msg.waxSeal) {
+  if (msg.waxSeal && !msg.waxRevealed) {
     bubbleEl.classList.add('msg-wax-sealed-wrap');
     innerContentWrap.className = 'wax-hidden-content';
   }
 
+  // 1. 渲染引用回复块 (.msg-quote-block)
+  if (msg.replyTo && (msg.replyTo.author || msg.replyTo.snippet)) {
+    const quoteBlock = document.createElement('div');
+    quoteBlock.className = 'msg-quote-block';
+    const qAuthor = document.createElement('span');
+    qAuthor.className = 'msg-quote-author';
+    qAuthor.textContent = msg.replyTo.author || '引用';
+    const qText = document.createElement('span');
+    qText.className = 'msg-quote-snippet';
+    qText.textContent = msg.replyTo.snippet || '';
+    quoteBlock.appendChild(qAuthor);
+    quoteBlock.appendChild(qText);
+    quoteBlock.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (msg.replyTo.id) scrollToAndHighlightMessage(msg.replyTo.id);
+    });
+    innerContentWrap.appendChild(quoteBlock);
+  }
+
+  // 2. 渲染消息主体（图片 / 视频 / 语音 / 加密文件卡片 / 文本）
   if (msg.type === 'image' && msg.mediaDataUrl) {
     const imgEl = document.createElement('img');
     imgEl.className = 'msg-image';
     imgEl.src = msg.mediaDataUrl;
-    imgEl.alt = '私语图片';
+    imgEl.alt = '加密图片';
     imgEl.addEventListener('click', () => openImageLightbox(msg.mediaDataUrl));
     innerContentWrap.appendChild(imgEl);
+    if (msg.caption || msg.text) {
+      const capEl = document.createElement('div');
+      capEl.className = 'msg-caption';
+      capEl.textContent = msg.caption || msg.text;
+      innerContentWrap.appendChild(capEl);
+    }
   } else if (msg.type === 'video' && msg.mediaDataUrl) {
     const videoWrapEl = document.createElement('div');
     videoWrapEl.className = 'msg-video-wrap';
@@ -1953,10 +2277,48 @@ function populateMessageRowElement(rowEl, msg) {
     videoEl.preload = 'metadata';
     const hdTag = document.createElement('span');
     hdTag.className = 'msg-video-hd-tag';
-    hdTag.textContent = 'HD 超清';
+    hdTag.textContent = 'E2EE 视频';
     videoWrapEl.appendChild(videoEl);
     videoWrapEl.appendChild(hdTag);
     innerContentWrap.appendChild(videoWrapEl);
+    if (msg.caption || msg.text) {
+      const capEl = document.createElement('div');
+      capEl.className = 'msg-caption';
+      capEl.textContent = msg.caption || msg.text;
+      innerContentWrap.appendChild(capEl);
+    }
+  } else if (msg.type === 'file' && msg.mediaDataUrl) {
+    const fileCard = document.createElement('div');
+    fileCard.className = 'msg-file-card';
+    const iconBox = document.createElement('div');
+    iconBox.className = 'msg-file-icon-box';
+    iconBox.textContent = '📄';
+    const metaBox = document.createElement('div');
+    metaBox.className = 'msg-file-meta';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'msg-file-name';
+    nameEl.textContent = msg.fileName || 'encrypted-file';
+    const sizeEl = document.createElement('span');
+    sizeEl.className = 'msg-file-size';
+    sizeEl.textContent = `${formatFileSizeHuman(msg.fileSize || 0)} · AES-256 端到端加密`;
+    metaBox.appendChild(nameEl);
+    metaBox.appendChild(sizeEl);
+
+    const dlBtn = document.createElement('a');
+    dlBtn.className = 'msg-file-dl-btn';
+    dlBtn.href = msg.mediaDataUrl;
+    dlBtn.download = msg.fileName || `siyu-encrypted-${Date.now()}`;
+    dlBtn.textContent = '下载';
+    fileCard.appendChild(iconBox);
+    fileCard.appendChild(metaBox);
+    fileCard.appendChild(dlBtn);
+    innerContentWrap.appendChild(fileCard);
+    if (msg.caption || msg.text) {
+      const capEl = document.createElement('div');
+      capEl.className = 'msg-caption';
+      capEl.textContent = msg.caption || msg.text;
+      innerContentWrap.appendChild(capEl);
+    }
   } else if (msg.type === 'voice' && msg.mediaDataUrl) {
     const voiceBoxEl = createVoiceBubbleElement(msg.mediaDataUrl, msg.duration || 1);
     innerContentWrap.appendChild(voiceBoxEl);
@@ -1969,72 +2331,96 @@ function populateMessageRowElement(rowEl, msg) {
 
   bubbleEl.appendChild(innerContentWrap);
 
-  if (msg.waxSeal) {
+  // 3. 防窥毛玻璃遮罩（点击显影，若设了阅后即焚则在显影后开始倒计时）
+  if (msg.waxSeal && !msg.waxRevealed) {
     const coverEl = document.createElement('div');
     coverEl.className = 'wax-seal-cover';
     coverEl.innerHTML = `
-      <span class="wax-seal-stamp">封</span>
-      <span class="wax-seal-hint">长按或点击启封火漆 · 阅后 5 秒即焚</span>
+      <span class="wax-seal-stamp">防窥</span>
+      <span class="wax-seal-hint">点击显影查看${msg.burnSeconds > 0 ? ` · 显影后 ${msg.burnSeconds}s 即焚` : ''}</span>
     `;
 
-    const cdPill = document.createElement('div');
-    cdPill.className = `wax-countdown-pill ${waxBurnTimers.has(msg.id) ? '' : 'hidden'}`;
-    cdPill.textContent = `🔥 火漆已启封 · ${msg.waxRemainingSec ?? 5}s 后化作飞灰`;
-    bubbleEl.appendChild(coverEl);
-    bubbleEl.appendChild(cdPill);
-
     const revealWax = () => {
+      msg.waxRevealed = true;
       bubbleEl.classList.add('is-wax-revealed');
-      cdPill.classList.remove('hidden');
-      startWaxMessageBurnCountdown(msg.id, 5);
+      if (msg.burnSeconds > 0) {
+        startWaxMessageBurnCountdown(msg.id, msg.burnSeconds);
+      } else {
+        refreshMessageRowInDOM(msg);
+      }
     };
-    coverEl.addEventListener('pointerdown', revealWax);
     coverEl.addEventListener('click', revealWax);
+    bubbleEl.appendChild(coverEl);
   }
 
   rowEl.appendChild(bubbleEl);
 
-  // 气泡下方微图标栏（未读 × / 已读 ✓、修改、撤回）
+  // 4. 渲染表情回应胶囊栏 (.msg-reactions-bar)
+  if (msg.reactions && typeof msg.reactions === 'object') {
+    const entries = Object.entries(msg.reactions).filter(([, list]) => Array.isArray(list) && list.length > 0);
+    if (entries.length > 0) {
+      const reactBar = document.createElement('div');
+      reactBar.className = 'msg-reactions-bar';
+      for (const [emoji, actors] of entries) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        const isMine = actors.includes(myProfile.alias);
+        chip.className = `msg-reaction-chip${isMine ? ' is-mine' : ''}`;
+        chip.title = `${actors.join('、')} 回应了 ${emoji}`;
+        chip.innerHTML = `<span>${emoji}</span><span>${actors.length}</span>`;
+        chip.addEventListener('click', () => {
+          applyMessageReaction(msg.id, emoji, myProfile.alias, { notifyPeer: true });
+        });
+        reactBar.appendChild(chip);
+      }
+      rowEl.appendChild(reactBar);
+    }
+  }
+
+  // 5. 气泡下方元信息栏（时间 HH:mm、阅后即焚倒计时、已读 ✓✓、回复、编辑、撤回）
   const metaBarEl = document.createElement('div');
   metaBarEl.className = 'msg-footer-meta';
+
+  const timeEl = document.createElement('span');
+  timeEl.className = 'msg-time-label';
+  timeEl.textContent = formatTimeHHMM(msg.timestamp);
+  metaBarEl.appendChild(timeEl);
+
+  if (waxBurnTimers.has(msg.id) || (msg.burnSeconds > 0 && typeof msg.waxRemainingSec === 'number')) {
+    const cdPill = document.createElement('span');
+    cdPill.className = 'wax-countdown-pill';
+    cdPill.textContent = `🔥 ${msg.waxRemainingSec ?? msg.burnSeconds}s`;
+    metaBarEl.appendChild(cdPill);
+  }
 
   if (msg.edited) {
     const editedTag = document.createElement('span');
     editedTag.className = 'msg-edited-tag';
-    editedTag.title = '该私语已修改';
-    editedTag.setAttribute('aria-label', '已修改');
-    editedTag.innerHTML = `
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M12 20h9" stroke-linecap="round"/>
-        <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    `;
+    editedTag.title = '已编辑';
+    editedTag.textContent = '已编辑';
     metaBarEl.appendChild(editedTag);
   }
 
   if (msg.direction === 'sent') {
-    // 1. 未读显示 ×，已读显示 ✓
     const readBadge = document.createElement('span');
     readBadge.className = `msg-read-badge ${msg.read ? 'is-read' : 'is-unread'}`;
-    readBadge.title = msg.read ? '已读 (✓)' : '未读 (×)';
-    readBadge.setAttribute('aria-label', msg.read ? '已读' : '未读');
+    readBadge.title = msg.read ? '对方已读 (✓✓)' : '已发送 (✓)';
     readBadge.dataset.readState = msg.read ? 'read' : 'unread';
     readBadge.innerHTML = msg.read
       ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
-           <path d="M5 12.5l4.5 4.5L19 7.5" stroke-linecap="round" stroke-linejoin="round"/>
+           <path d="M2 12.5l4.5 4.5L15 8.5M9 12.5l4.5 4.5L22 8.5" stroke-linecap="round" stroke-linejoin="round"/>
          </svg>`
       : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-           <path d="M7.5 7.5l9 9M16.5 7.5l-9 9" stroke-linecap="round" stroke-linejoin="round"/>
+           <path d="M5 12.5l4.5 4.5L19 7.5" stroke-linecap="round" stroke-linejoin="round"/>
          </svg>`;
     metaBarEl.appendChild(readBadge);
 
-    // 2. 文字消息专属“修改”微图标按钮
     if (msg.type === 'text') {
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'msg-action-btn msg-edit-btn';
-      editBtn.title = '修改文字';
-      editBtn.setAttribute('aria-label', '修改');
+      editBtn.title = '编辑消息';
+      editBtn.setAttribute('aria-label', '编辑');
       editBtn.innerHTML = `
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" stroke-linecap="round" stroke-linejoin="round"/>
@@ -2045,11 +2431,10 @@ function populateMessageRowElement(rowEl, msg) {
       metaBarEl.appendChild(editBtn);
     }
 
-    // 3. 所有已发送消息（文字、图片、语音）均支持“撤回”微图标按钮
     const revokeBtn = document.createElement('button');
     revokeBtn.type = 'button';
     revokeBtn.className = 'msg-action-btn msg-revoke-btn';
-    revokeBtn.title = '撤回私语';
+    revokeBtn.title = '双向撤回';
     revokeBtn.setAttribute('aria-label', '撤回');
     revokeBtn.innerHTML = `
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95">
@@ -2061,9 +2446,7 @@ function populateMessageRowElement(rowEl, msg) {
     metaBarEl.appendChild(revokeBtn);
   }
 
-  if (metaBarEl.children.length > 0) {
-    rowEl.appendChild(metaBarEl);
-  }
+  rowEl.appendChild(metaBarEl);
 }
 
 function openInlineTextEditor(rowEl, bubbleEl, msg) {
@@ -2891,18 +3274,19 @@ function stopActiveAudioPlayback() {
   }
 }
 
-function handleImageFile(file) {
+function handleImageFile(file, { stageOnly = true } = {}) {
   if (!file || !file.type.startsWith('image/')) {
     showToast('请选择有效的图片文件');
     return;
   }
 
+  showMediaTransferProgress('正在加密压缩图片...', 35);
   const reader = new FileReader();
   reader.onload = () => {
     const rawDataUrl = reader.result;
     const img = new Image();
     img.onload = () => {
-      const maxDim = 960;
+      const maxDim = 1280;
       let { width, height } = img;
       if (width > maxDim || height > maxDim) {
         if (width >= height) {
@@ -2920,42 +3304,128 @@ function handleImageFile(file) {
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, 0, 0, width, height);
 
-      const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
-      dispatchOutgoingMessage({
-        type: 'image',
-        mediaDataUrl: compressedDataUrl,
-        timestamp: Date.now()
-      });
+      const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      hideMediaTransferProgress();
+
+      if (stageOnly) {
+        setStagedAttachment({
+          type: 'image',
+          mediaDataUrl: compressedDataUrl,
+          fileName: file.name || 'image.jpg',
+          fileSize: Math.round((compressedDataUrl.length * 3) / 4),
+          mimeType: 'image/jpeg'
+        });
+      } else {
+        dispatchOutgoingMessage({
+          type: 'image',
+          mediaDataUrl: compressedDataUrl,
+          fileName: file.name || 'image.jpg',
+          timestamp: Date.now()
+        });
+      }
     };
+    img.onerror = () => hideMediaTransferProgress();
     img.src = rawDataUrl;
   };
+  reader.onerror = () => hideMediaTransferProgress();
   reader.readAsDataURL(file);
 }
 
 /**
- * 处理并发送聊天内高清视频消息（内置高清超分滤镜渲染与端到端加密分片传输）
+ * 处理并发送聊天内高清视频消息（支持先进入待发栏附加文字说明）
  */
-function handleVideoFile(file) {
+function handleVideoFile(file, { stageOnly = true } = {}) {
   if (!file || !file.type.startsWith('video/')) {
     showToast('请选择有效的视频文件（MP4 / WebM / MOV）');
     return;
   }
-  if (file.size > 12 * 1024 * 1024) {
-    showToast('为保障零服务器加密直传流畅度，建议发送 12MB 以内的短视频片段');
+  if (file.size > 15 * 1024 * 1024) {
+    showToast('为保障端到端加密直传流畅度，建议发送 15MB 以内的视频文件');
     return;
   }
 
+  showMediaTransferProgress(`正在读取视频 ${file.name}...`, 40);
   const reader = new FileReader();
-  reader.onload = () => {
-    if (typeof reader.result === 'string') {
-      dispatchOutgoingMessage({
-        type: 'video',
-        mediaDataUrl: reader.result,
-        timestamp: Date.now()
-      });
-      showToast('已发送高清视频私语');
+  reader.onprogress = (e) => {
+    if (e.lengthComputable) {
+      showMediaTransferProgress(`正在加密准备视频...`, Math.round((e.loaded / e.total) * 90));
     }
   };
+  reader.onload = () => {
+    hideMediaTransferProgress();
+    if (typeof reader.result === 'string') {
+      if (stageOnly) {
+        setStagedAttachment({
+          type: 'video',
+          mediaDataUrl: reader.result,
+          fileName: file.name || 'video.mp4',
+          fileSize: file.size || 0,
+          mimeType: file.type || 'video/mp4'
+        });
+      } else {
+        dispatchOutgoingMessage({
+          type: 'video',
+          mediaDataUrl: reader.result,
+          fileName: file.name || 'video.mp4',
+          fileSize: file.size || 0,
+          timestamp: Date.now()
+        });
+      }
+    }
+  };
+  reader.onerror = () => hideMediaTransferProgress();
+  reader.readAsDataURL(file);
+}
+
+/**
+ * 处理任意加密文件直传（PDF / Office / ZIP / 音频 / 代码包等）
+ */
+function handleGenericFile(file, { stageOnly = true } = {}) {
+  if (!file) return;
+  if (file.type && file.type.startsWith('image/')) {
+    handleImageFile(file, { stageOnly });
+    return;
+  }
+  if (file.type && file.type.startsWith('video/')) {
+    handleVideoFile(file, { stageOnly });
+    return;
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    showToast('单文件端到端加密传输上限为 15MB');
+    return;
+  }
+
+  showMediaTransferProgress(`正在加密封装文件 ${file.name}...`, 30);
+  const reader = new FileReader();
+  reader.onprogress = (e) => {
+    if (e.lengthComputable) {
+      showMediaTransferProgress(`正在加密读取 ${file.name}...`, Math.round((e.loaded / e.total) * 90));
+    }
+  };
+  reader.onload = () => {
+    hideMediaTransferProgress();
+    if (typeof reader.result === 'string') {
+      if (stageOnly) {
+        setStagedAttachment({
+          type: 'file',
+          mediaDataUrl: reader.result,
+          fileName: file.name || 'attachment.bin',
+          fileSize: file.size || 0,
+          mimeType: file.type || 'application/octet-stream'
+        });
+      } else {
+        dispatchOutgoingMessage({
+          type: 'file',
+          mediaDataUrl: reader.result,
+          fileName: file.name || 'attachment.bin',
+          fileSize: file.size || 0,
+          mimeType: file.type || 'application/octet-stream',
+          timestamp: Date.now()
+        });
+      }
+    }
+  };
+  reader.onerror = () => hideMediaTransferProgress();
   reader.readAsDataURL(file);
 }
 
@@ -2969,7 +3439,7 @@ async function startVoiceRecording() {
   composerNormalRowEl.classList.add('hidden');
   composerRecordingRowEl.classList.remove('hidden');
   recordingTimerEl.textContent = '00:00';
-  recordingModeLabelEl.textContent = '正在拾音...';
+  recordingModeLabelEl.textContent = '正在录制加密语音...';
 
   if (recordingTimerInterval) clearInterval(recordingTimerInterval);
   recordingTimerInterval = setInterval(() => {
@@ -2996,7 +3466,7 @@ async function startVoiceRecording() {
   }
 
   isSyntheticRecording = true;
-  recordingModeLabelEl.textContent = '正在录制轻音私语...';
+  recordingModeLabelEl.textContent = '正在录制加密语音...';
 }
 
 function stopVoiceRecording(shouldSend) {
@@ -3102,7 +3572,7 @@ function synthesizeGentleWhisperWavDataUrl(seconds = 2) {
 
 /**
  * ============================================================================
- * 八、“结束并清除”全员退出、原链接永久作废与 beforeunload 兜底
+ * 八、“结束并销毁”全员退出、原链接永久作废与 beforeunload 兜底
  * ============================================================================
  */
 function cleanupMemoryAndLeaveRoom({ notifyPeer = false, burnRoom = false, scatterKeep = false, silent = false } = {}) {
@@ -3116,6 +3586,9 @@ function cleanupMemoryAndLeaveRoom({ notifyPeer = false, burnRoom = false, scatt
 
   stopTitleFlash();
   clearPendingCapacityChecks();
+  clearActiveReplyTarget();
+  clearStagedAttachment();
+  hideMediaTransferProgress();
   preEncryptedLeaveFrameStr = null;
 
   if (presenceHeartbeatTimer) {
@@ -3138,13 +3611,12 @@ function cleanupMemoryAndLeaveRoom({ notifyPeer = false, burnRoom = false, scatt
   releaseRecordingStream();
   stopActiveAudioPlayback();
   hangupLiveCall({ notifyPeer: false });
-  stopOrientalSoundscapeEngine();
   for (const timerId of waxBurnTimers.values()) {
     clearInterval(timerId);
   }
   waxBurnTimers.clear();
 
-  // 红蓝对抗升级：仅一次性密函允许永久销毁墓碑；专属长椅房间绝不被单次误触永久毒化
+  // 仅一次性邀请链接允许永久销毁墓碑；专属暗语房间绝不被单次误触永久毒化
   const isPermanentBurnAllowed = Boolean(burnRoom && closingRoomId && !isCurrentBenchRoom);
 
   if (isPermanentBurnAllowed) {
@@ -3363,7 +3835,7 @@ function cleanupMemoryAndLeaveRoom({ notifyPeer = false, burnRoom = false, scatt
 }
 
 /**
- * 切换至终态/拦截画面并生成零知识无痕散场纪念票根
+ * 切换至终态/销毁回执画面
  */
 function terminateAndBurnSession({ notifyPeer = true, mode = 'burned', maxCap = maxRoomCapacity } = {}) {
   if (isSessionTerminated) return;
@@ -3374,22 +3846,14 @@ function terminateAndBurnSession({ notifyPeer = true, mode = 'burned', maxCap = 
   const snapshotBenchPin = currentBenchPin;
   const snapshotIsBench = isCurrentBenchRoom;
 
-  // 在清空内存前提取脱敏散场票根统计（不含任何聊天原文）
+  // 在清空内存前提取脱敏统计（不含任何聊天原文）
   const otherPeer = Array.from(roomParticipants.values()).find((p) => p.id !== selfId);
-  const soundMap = {
-    off: '静夜清谈',
-    rain: '江南夜雨',
-    bamboo: '竹林晚风',
-    hearth: '冬夜围炉',
-    bowl: '空灵颂钵'
-  };
   lastSessionSouvenir = {
     selfAlias: myProfile.alias || '听风',
-    peerAlias: otherPeer?.alias || remoteChimePeerAlias || '知己',
+    peerAlias: otherPeer?.alias || remoteChimePeerAlias || '对方',
     durationMinutes: Math.max(1, Math.round((Date.now() - (selfJoinedAt || Date.now())) / 60000)),
     messageCount: messages.length,
-    waxBurnedCount: lastSessionSouvenir.waxBurnedCount || 0,
-    soundscapeLabel: soundMap[currentSoundscape] || '静夜清谈'
+    waxBurnedCount: lastSessionSouvenir.waxBurnedCount || 0
   };
   updateSouvenirTicketDOM();
 
@@ -3419,31 +3883,27 @@ function terminateAndBurnSession({ notifyPeer = true, mode = 'burned', maxCap = 
 
   if (terminatedTitleEl && terminatedDescEl) {
     if (mode === 'expired') {
-      terminatedTitleEl.textContent = '连接已失效';
-      terminatedDescEl.textContent = '话已燃尽 · 该私语连接已彻底销毁失效，一切随风去吧。';
-      if (terminatedCaptionRightEl) terminatedCaptionRightEl.textContent = '彻底销毁';
+      terminatedTitleEl.textContent = '会话链接已失效';
+      terminatedDescEl.textContent = '该加密房间已被销毁作废，请创建新会话或使用暗语重连。';
       if (rejoinBenchBtn) rejoinBenchBtn.classList.add('hidden');
-      showToast('该私语连接已失效，无法进入');
+      showToast('该会话链接已失效');
     } else if (mode === 'full') {
-      terminatedTitleEl.textContent = '无法加入私语';
-      terminatedDescEl.textContent = `当前房间人数已达上限（最多 ${maxCap} 人），无法加入。`;
-      if (terminatedCaptionRightEl) terminatedCaptionRightEl.textContent = '人数已满';
+      terminatedTitleEl.textContent = '房间人数已满';
+      terminatedDescEl.textContent = `当前加密会话人数已达上限（最多 ${maxCap} 人），无法加入。`;
       if (rejoinBenchBtn) rejoinBenchBtn.classList.add('hidden');
       showToast(`无法加入：房间人数已满（上限 ${maxCap} 人）`);
     } else if (mode === 'scattered') {
-      terminatedTitleEl.textContent = '随风散去（保留约定）';
-      terminatedDescEl.textContent = '今日私语已随风散去，我们的长椅仍在，下次随时凭暗语重逢。';
-      if (terminatedCaptionRightEl) terminatedCaptionRightEl.textContent = '保留约定';
+      terminatedTitleEl.textContent = '聊天记录已清空（保留暗语）';
+      terminatedDescEl.textContent = '本次会话内存已归零清空，你们仍可随时凭相同暗语重连。';
       if (rejoinBenchBtn && lastPreservedRoomInfo) {
         rejoinBenchBtn.classList.remove('hidden');
       }
-      showToast('🍃 今日私语已随风散去（长椅约定已保留）');
+      showToast('🧹 已清空当前会话记录（保留暗语约定）');
     } else {
-      terminatedTitleEl.textContent = '私语 · 栖迟庭';
+      terminatedTitleEl.textContent = '会话已彻底销毁';
       terminatedDescEl.textContent = snapshotIsBench
-        ? '今日话已燃尽，一切随风去吧（专属长椅暗语仍可再次赴约）。'
-        : '话已燃尽，一切随风去吧。';
-      if (terminatedCaptionRightEl) terminatedCaptionRightEl.textContent = '彻底销毁';
+        ? '双方内存中的消息与密钥已全部归零（专属暗语仍可再次重连）。'
+        : '双方内存中的消息、文件与密钥已全部归零，原邀请链接已永久作废。';
       if (rejoinBenchBtn) {
         rejoinBenchBtn.classList.toggle('hidden', !snapshotIsBench || !lastPreservedRoomInfo);
       }
@@ -3486,7 +3946,7 @@ window.addEventListener('focus', () => {
 
 /**
  * ============================================================================
- * 九、专属长椅暗语 + 门牌盐值探测与 UI 交互事件绑定
+ * 九、首页免弹窗直连暗语探测与 UI 交互事件绑定
  * ============================================================================
  */
 function stopBenchRoomPresenceProbe() {
@@ -3505,18 +3965,18 @@ function updateBenchProbeBannerUI(status, peerAlias = 'TA') {
   if (!benchProbeBoxEl || !benchProbeTextEl) return;
   if (status === 'terminated') {
     benchProbeBoxEl.classList.remove('is-waiting');
-    benchProbeTextEl.textContent = '🔥 该密函已「话已燃尽 · 彻底销毁」，请约定一句新暗语';
+    benchProbeTextEl.textContent = '🔥 该一次性会话链接已彻底销毁，请更换新暗语或新建会话';
   } else if (status === 'chime-waiting') {
     benchProbeBoxEl.classList.add('is-waiting');
-    benchProbeTextEl.textContent = `🎐 微风已至 · TA（${peerAlias}）正候你 · 已在长椅挂起风铃`;
+    benchProbeTextEl.textContent = `🔔 对方（${peerAlias}）正在房间中等候你加入`;
     if (landingBenchWaitingDotEl) landingBenchWaitingDotEl.classList.remove('hidden');
   } else if (status === 'active-waiting') {
     benchProbeBoxEl.classList.add('is-waiting');
-    benchProbeTextEl.textContent = `🟢 微风已至 · TA（${peerAlias}）正候你`;
+    benchProbeTextEl.textContent = `🟢 对方（${peerAlias}）当前在线，点击下方按钮立即会合`;
     if (landingBenchWaitingDotEl) landingBenchWaitingDotEl.classList.remove('hidden');
   } else {
     benchProbeBoxEl.classList.remove('is-waiting');
-    benchProbeTextEl.textContent = '长椅此刻安静无声 · 坐下后可点击「🎐 挂起风铃（对方上线即响）」';
+    benchProbeTextEl.textContent = '该暗语房间当前无人在线 · 进入后可开启「上线响铃提醒」';
   }
 }
 
@@ -3527,7 +3987,7 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
   if (!trimmed || trimmed.length < 2) {
     if (benchProbeBoxEl && benchProbeTextEl) {
       benchProbeBoxEl.classList.remove('is-waiting');
-      benchProbeTextEl.textContent = '输入暗语或粘贴密函链接后，将自动聆听房间内是否有微风与风铃...';
+      benchProbeTextEl.textContent = '输入暗语或粘贴邀请链接后，将自动检测对方是否已在房间内等候...';
     }
     return;
   }
@@ -3631,17 +4091,11 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
 }
 
 function openBenchModal() {
-  if (!benchModalEl) return;
-  benchModalEl.classList.remove('hidden');
-  if (benchPinInputEl && !benchPinInputEl.value && currentBenchPin) {
-    benchPinInputEl.value = currentBenchPin;
+  if (benchModalEl) {
+    benchModalEl.classList.remove('hidden');
   }
   if (benchPhraseInputEl) {
-    if (!benchPhraseInputEl.value && currentBenchPhrase) {
-      benchPhraseInputEl.value = currentBenchPhrase;
-    }
     benchPhraseInputEl.focus();
-    probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl ? benchPinInputEl.value : '');
   }
 }
 
@@ -3656,13 +4110,41 @@ async function confirmEnterBenchRoom() {
   const phrase = benchPhraseInputEl ? benchPhraseInputEl.value.trim() : '';
   const pinVal = benchPinInputEl ? benchPinInputEl.value.trim() : '';
   if (!phrase || phrase.length < 2) {
-    showToast('请输入至少 2 个字符的专属长椅暗语，或直接粘贴密函口令');
+    showToast('请输入至少 2 个字符的共享暗语，或直接粘贴邀请链接');
     if (benchPhraseInputEl) benchPhraseInputEl.focus();
     return;
   }
+
+  // 支持粘贴形如 〖私语密令·暗语#PIN〗 的口令
+  const tokenMatch = phrase.match(/〖(?:栖迟密令|私语密令)[·:：]([^〗]+)〗/);
+  if (tokenMatch && tokenMatch[1]) {
+    const inner = tokenMatch[1].trim();
+    const [phrasePart, pinPart] = inner.split('#');
+    const directFromToken = extractDirectRoomIdFromText(phrasePart);
+    if (directFromToken) {
+      stopBenchRoomPresenceProbe();
+      enterRoom(directFromToken, {
+        isCreator: false,
+        isBenchRoom: directFromToken.startsWith('bench_')
+      });
+      return;
+    }
+    const derivedFromToken = await deriveBenchRoomIdFromPhrase(phrasePart, pinPart || pinVal);
+    if (derivedFromToken) {
+      stopBenchRoomPresenceProbe();
+      enterRoom(derivedFromToken, {
+        isCreator: false,
+        isBenchRoom: true,
+        benchPhrase: phrasePart,
+        benchPin: pinPart || pinVal
+      });
+      return;
+    }
+  }
+
   const directRoomId = extractDirectRoomIdFromText(phrase);
   if (directRoomId) {
-    closeBenchModal();
+    stopBenchRoomPresenceProbe();
     enterRoom(directRoomId, {
       isCreator: false,
       isBenchRoom: directRoomId.startsWith('bench_'),
@@ -3672,7 +4154,7 @@ async function confirmEnterBenchRoom() {
   }
   const derivedRoomId = await deriveBenchRoomIdFromPhrase(phrase, pinVal);
   if (!derivedRoomId) return;
-  closeBenchModal();
+  stopBenchRoomPresenceProbe();
   enterRoom(derivedRoomId, {
     isCreator: false,
     isBenchRoom: true,
@@ -3681,13 +4163,13 @@ async function confirmEnterBenchRoom() {
   });
 }
 
-// 1. 首页点击“点击我，开始私语吧”：生成全新高熵房间 ID 并作为创建者进入
+// 1. 首页点击“立即创建新加密会话”
 startWhisperBtn.addEventListener('click', () => {
+  stopBenchRoomPresenceProbe();
   const newRoomId = generateHighEntropyRoomId();
   enterRoom(newRoomId, { isCreator: true, isBenchRoom: false });
 });
 
-// 1(B). 首页点击“🪑 凭暗语 · 去我们的长椅”
 if (openBenchModalBtn) {
   openBenchModalBtn.addEventListener('click', openBenchModal);
 }
@@ -3708,8 +4190,6 @@ if (benchPhraseInputEl) {
     if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
       confirmEnterBenchRoom();
-    } else if (e.key === 'Escape') {
-      closeBenchModal();
     }
   });
 }
@@ -3733,7 +4213,7 @@ if (randomPinBtn && benchPinInputEl) {
     if (benchPhraseInputEl && benchPhraseInputEl.value.trim()) {
       probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl.value);
     }
-    showToast(`🎲 已生成双人专属门牌号 #${num}`);
+    showToast(`🎲 已生成 4 位防撞门牌 PIN #${num}`);
   });
 }
 document.querySelectorAll('.bench-preset-chip').forEach((chip) => {
@@ -3747,7 +4227,7 @@ document.querySelectorAll('.bench-preset-chip').forEach((chip) => {
   });
 });
 
-// 2. 点击“复制链接”
+// 2. 点击“复制链接”与“复制防拦截口令”
 copyLinkBtn.addEventListener('click', async () => {
   const url = inviteLinkInputEl.value;
   if (!url) return;
@@ -3758,13 +4238,37 @@ copyLinkBtn.addEventListener('click', async () => {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       await navigator.clipboard.writeText(url);
     }
-    showToast(`私语密函链接已复制（当前上限 ${maxRoomCapacity} 人）`);
+    showToast(`🔗 加密邀请链接已复制（发给对方即可直接加入）`);
   } catch {
     inviteLinkInputEl.select();
     document.execCommand('copy');
-    showToast('私语密函链接已复制');
+    showToast('🔗 加密邀请链接已复制');
   }
 });
+
+function buildInviteTokenText() {
+  if (!activeRoomId) return '';
+  if (isCurrentBenchRoom && currentBenchPhrase) {
+    const pinPart = currentBenchPin ? `#${currentBenchPin}` : '';
+    return `〖私语密令·${currentBenchPhrase}${pinPart}〗复制本段口令打开私语 2.0 即可直接进入端到端加密对话`;
+  }
+  return `〖私语密令·${activeRoomId}〗复制本段口令打开私语 2.0 即可直接进入端到端加密对话`;
+}
+
+if (copyPoeticTokenBtn) {
+  copyPoeticTokenBtn.addEventListener('click', async () => {
+    const tokenText = buildInviteTokenText();
+    if (!tokenText) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(tokenText);
+      }
+      showToast('📋 防拦截口令已复制，可直接粘贴到微信/QQ发送');
+    } catch {
+      showToast('已生成防拦截口令');
+    }
+  });
+}
 
 // 3. 修改分享链接后的“人数上限”选择器
 if (maxPeersSelectEl) {
@@ -3795,7 +4299,7 @@ if (maxPeersSelectEl) {
   });
 }
 
-// 4. 点击顶部国风代号印章修改自己的临时称呼
+// 4. 点击顶部昵称胶囊修改自己的临时称呼
 if (selfAliasBtn && aliasEditBoxEl && aliasEditInputEl && aliasSaveBtn) {
   selfAliasBtn.addEventListener('click', () => {
     selfAliasBtn.classList.add('hidden');
@@ -3834,7 +4338,7 @@ if (selfAliasBtn && aliasEditBoxEl && aliasEditInputEl && aliasSaveBtn) {
       profile: myProfile,
       joinedAt: selfJoinedAt
     });
-    showToast(`已将你的临时代号改为「${myProfile.alias}」`);
+    showToast(`已将你的昵称改为「${myProfile.alias}」`);
   };
 
   aliasSaveBtn.addEventListener('click', commitAliasChange);
@@ -3850,7 +4354,7 @@ if (selfAliasBtn && aliasEditBoxEl && aliasEditInputEl && aliasSaveBtn) {
   });
 }
 
-// 5. 显隐邀请链接栏与「🎐 挂起风铃（对方上线即响）」
+// 5. 显隐邀请抽屉与「🔔 上线响铃」
 toggleInviteBtn.addEventListener('click', () => {
   inviteBarEl.classList.toggle('hidden');
 });
@@ -3861,7 +4365,7 @@ if (windChimeBtn) {
   });
 }
 
-// 6(A) & 6(B). 点击“🍃 随风散去”或“🔥 话已燃尽”：启动 3 秒优雅防误触缓冲条
+// 6. 点击“🧹 清屏保留”或“🔥 彻底销毁”：启动 3 秒防误触缓冲条
 if (scatterKeepBtn) {
   scatterKeepBtn.addEventListener('click', () => {
     startFarewellCountdown('scattered');
@@ -3872,7 +4376,7 @@ endAndClearBtn.addEventListener('click', () => {
   startFarewellCountdown('burned');
 });
 
-// 7. 终态页点击“🪑 凭暗语 · 回到我们的长椅”或“重新开始私语”
+// 7. 终态页点击“🔑 重新进入原暗语会话”或“返回首页”
 if (rejoinBenchBtn) {
   rejoinBenchBtn.addEventListener('click', () => {
     if (!lastPreservedRoomInfo || !lastPreservedRoomInfo.roomId) return;
@@ -3895,11 +4399,11 @@ backHomeBtn.addEventListener('click', () => {
   }
 });
 
-// 8. 发送文字消息与 Emoji 表情包选择
+// 8. 发送文字/图文混排消息与 Emoji 表情选择
 const EMOJI_PACK_CATEGORIES = [
   {
     key: 'mood',
-    label: '心绪',
+    label: '常用',
     emojis: [
       '😊', '🥰', '😘', '🥹', '😉', '🤭', '😌', '🤗',
       '🥲', '🥺', '😭', '🤫', '🤔', '🫡', '😶‍🌫️', '😴',
@@ -3909,7 +4413,7 @@ const EMOJI_PACK_CATEGORIES = [
   },
   {
     key: 'love',
-    label: '爱意',
+    label: '心意',
     emojis: [
       '❤️', '🩷', '🧡', '💛', '💚', '💙', '💜', '🤍',
       '💖', '💗', '💓', '💞', '💕', '💌', '🫂', '💋',
@@ -3918,23 +4422,22 @@ const EMOJI_PACK_CATEGORIES = [
     ]
   },
   {
-    key: 'oriental',
-    label: '国风',
-    emojis: [
-      '🎐', '🏮', '🍵', '🎋', '🌙', '🌕', '⭐', '🌌',
-      '☁️', '🌧️', '❄️', '🌊', '🔥', '🍂', '🍁', '🍃',
-      '🦋', '🕊️', '🦢', '🦌', '🐇', '🦊', '🐼', '🐉',
-      '🏔️', '🏞️', '⛩️', '🪭', '🪕', '🕯️', '📜', '🖋️'
-    ]
-  },
-  {
     key: 'gesture',
-    label: '互动',
+    label: '手势',
     emojis: [
       '👋', '🤚', '🫶', '🤝', '👍', '👏', '🙏', '✌️',
       '🤞', '🤟', '👌', '🤌', '🤙', '👈', '👉', '👆',
       '💪', '👀', '👂', '💬', '💭', '💯', '🆗', '🎉',
       '🥂', '🍷', '☕', '🍰', '🍓', '🍒', '🍑', '🍉'
+    ]
+  },
+  {
+    key: 'nature',
+    label: '自然',
+    emojis: [
+      '🌙', '🌕', '⭐', '🌌', '☁️', '🌧️', '❄️', '🌊',
+      '🔥', '🍂', '🍁', '🍃', '🦋', '🕊️', '🦢', '🦌',
+      '🐇', '🦊', '🐼', '🐉', '🏔️', '🏞️', '🍵', '🕯️'
     ]
   }
 ];
@@ -4039,10 +4542,42 @@ document.addEventListener('click', (event) => {
   }
 });
 
+function resizeComposerTextarea() {
+  if (!messageInputEl) return;
+  messageInputEl.style.height = 'auto';
+  const nextHeight = Math.min(116, Math.max(24, messageInputEl.scrollHeight));
+  messageInputEl.style.height = `${nextHeight}px`;
+}
+
 function submitTextMessage() {
-  const text = messageInputEl.value.trim();
+  const text = messageInputEl ? messageInputEl.value.trim() : '';
+
+  // 若待发栏中有图片 / 视频 / 加密文件，则将输入文本作为说明文字 (caption) 一并加密发送
+  if (stagedAttachment) {
+    const att = stagedAttachment;
+    clearStagedAttachment();
+    if (messageInputEl) {
+      messageInputEl.value = '';
+      resizeComposerTextarea();
+    }
+    closeEmojiPicker();
+    dispatchOutgoingMessage({
+      type: att.type,
+      mediaDataUrl: att.mediaDataUrl,
+      fileName: att.fileName,
+      fileSize: att.fileSize,
+      mimeType: att.mimeType,
+      caption: text,
+      text: text,
+      timestamp: Date.now()
+    });
+    if (messageInputEl) messageInputEl.focus();
+    return;
+  }
+
   if (!text) return;
   messageInputEl.value = '';
+  resizeComposerTextarea();
   closeEmojiPicker();
   dispatchOutgoingMessage({
     type: 'text',
@@ -4054,7 +4589,15 @@ function submitTextMessage() {
 
 sendMsgBtn.addEventListener('click', submitTextMessage);
 
+if (cancelReplyBtn) {
+  cancelReplyBtn.addEventListener('click', clearActiveReplyTarget);
+}
+if (cancelStagingBtn) {
+  cancelStagingBtn.addEventListener('click', clearStagedAttachment);
+}
+
 messageInputEl.addEventListener('input', () => {
+  resizeComposerTextarea();
   broadcastPoeticPresence('typing');
 });
 
@@ -4067,7 +4610,7 @@ messageInputEl.addEventListener('keydown', (event) => {
   }
 });
 
-// 9. 发送图片与高清视频消息
+// 9. 发送图片、视频、任意加密文件、剪贴板粘贴与拖拽发送
 imagePickBtn.addEventListener('click', () => {
   imageFileInput.value = '';
   imageFileInput.click();
@@ -4076,7 +4619,7 @@ imagePickBtn.addEventListener('click', () => {
 imageFileInput.addEventListener('change', (event) => {
   const file = event.target.files && event.target.files[0];
   if (file) {
-    handleImageFile(file);
+    handleImageFile(file, { stageOnly: true });
   }
 });
 
@@ -4089,7 +4632,21 @@ if (videoPickBtn && videoFileInput) {
   videoFileInput.addEventListener('change', (event) => {
     const file = event.target.files && event.target.files[0];
     if (file) {
-      handleVideoFile(file);
+      handleVideoFile(file, { stageOnly: true });
+    }
+  });
+}
+
+if (filePickBtn && genericFileInput) {
+  filePickBtn.addEventListener('click', () => {
+    genericFileInput.value = '';
+    genericFileInput.click();
+  });
+
+  genericFileInput.addEventListener('change', (event) => {
+    const file = event.target.files && event.target.files[0];
+    if (file) {
+      handleGenericFile(file, { stageOnly: true });
     }
   });
 }
@@ -4101,13 +4658,13 @@ messageInputEl.addEventListener('paste', (event) => {
     if (items[i].type.startsWith('image/')) {
       event.preventDefault();
       const file = items[i].getAsFile();
-      if (file) handleImageFile(file);
+      if (file) handleImageFile(file, { stageOnly: true });
       return;
     }
     if (items[i].type.startsWith('video/')) {
       event.preventDefault();
       const file = items[i].getAsFile();
-      if (file) handleVideoFile(file);
+      if (file) handleVideoFile(file, { stageOnly: true });
       return;
     }
   }
@@ -4120,12 +4677,27 @@ chatViewEl.addEventListener('dragover', (event) => {
 chatViewEl.addEventListener('drop', (event) => {
   event.preventDefault();
   const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
-  if (file && file.type.startsWith('image/')) {
-    handleImageFile(file);
-  } else if (file && file.type.startsWith('video/')) {
-    handleVideoFile(file);
+  if (!file) return;
+  if (file.type.startsWith('image/')) {
+    handleImageFile(file, { stageOnly: true });
+  } else if (file.type.startsWith('video/')) {
+    handleVideoFile(file, { stageOnly: true });
+  } else {
+    handleGenericFile(file, { stageOnly: true });
   }
 });
+
+if (messageListEl) {
+  messageListEl.addEventListener('scroll', () => {
+    if (isMessageListNearBottom()) {
+      unreadBelowCount = 0;
+      updateUnreadScrollPillUI();
+    }
+  });
+}
+if (scrollBottomBtn) {
+  scrollBottomBtn.addEventListener('click', scrollToBottomSmooth);
+}
 
 // 10. 实时语音通话与 1080P/720P 高清视频连麦事件绑定
 if (voiceCallBtn) {
@@ -4215,59 +4787,76 @@ function showToast(text) {
 
 /**
  * ============================================================================
- * 十、私语 2.0 · 栖迟庭 专属 ToC 进化特性实现
+ * 十、私语 2.0 现代私密 IM 能力（日夜外观、多档阅后即焚、防窥遮罩、会话搜索、老板键备忘录伪装）
  * ============================================================================
  */
 
-// 10.1 东方色苑四时雅集皮肤切换（暮山黛紫 / 宋瓷天青 / 松烟竹青 / 沉香夜宴）
-function applyOrientalTheme(index) {
-  currentThemeIndex = ((index % ORIENTAL_THEMES.length) + ORIENTAL_THEMES.length) % ORIENTAL_THEMES.length;
-  const theme = ORIENTAL_THEMES[currentThemeIndex];
+// 10.1 晨光浅色 / 深邃夜色 主题切换
+function applyImTheme(index) {
+  currentThemeIndex = ((index % IM_THEMES.length) + IM_THEMES.length) % IM_THEMES.length;
+  const theme = IM_THEMES[currentThemeIndex];
   document.documentElement.setAttribute('data-theme', theme.id);
-  document.querySelectorAll('.theme-pill').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.getAttribute('data-theme') === theme.id);
-  });
+  syncWindowMemoryState();
+  if (landingThemeBtn) {
+    landingThemeBtn.textContent = theme.id === 'dark' ? '☀️ 浅色外观' : '🌙 深色外观';
+  }
   if (chatThemeCycleBtn) {
-    chatThemeCycleBtn.textContent = `🎨 ${theme.name}`;
+    chatThemeCycleBtn.textContent = theme.id === 'dark' ? '☀️' : '🌙';
   }
 }
 
-document.querySelectorAll('.theme-pill').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const targetId = btn.getAttribute('data-theme');
-    const idx = ORIENTAL_THEMES.findIndex((t) => t.id === targetId);
-    if (idx >= 0) {
-      applyOrientalTheme(idx);
-      showToast(`🎨 已切换至东方色苑 ·「${ORIENTAL_THEMES[idx].name}」`);
-    }
+if (landingThemeBtn) {
+  landingThemeBtn.addEventListener('click', () => {
+    applyImTheme(currentThemeIndex + 1);
   });
-});
-
+}
 if (chatThemeCycleBtn) {
   chatThemeCycleBtn.addEventListener('click', () => {
-    applyOrientalTheme(currentThemeIndex + 1);
-    const theme = ORIENTAL_THEMES[currentThemeIndex];
-    showToast(`🎨 已切换至「${theme.name}」`);
+    applyImTheme(currentThemeIndex + 1);
+    const theme = IM_THEMES[currentThemeIndex];
+    showToast(`已切换至「${theme.name}」`);
   });
 }
 
-// 10.2 朱砂火漆密语模式切换（长按启封，阅后 5 秒化作飞灰）
+// 10.2 多档阅后即焚定时器（已读后 5s / 15s / 30s / 1m / 5m 自动双向销毁）
+function applyBurnTimerSetting(seconds, { notifyPeer = true, peerAlias = '', silentToast = false } = {}) {
+  const cleanSec = Math.max(0, Number(seconds) || 0);
+  currentBurnTimerSeconds = cleanSec;
+  if (burnTimerSelectEl && Number(burnTimerSelectEl.value) !== cleanSec) {
+    burnTimerSelectEl.value = String(cleanSec);
+  }
+  if (notifyPeer && activeRoomId && !isSessionTerminated) {
+    broadcastEnvelopePacket({
+      kind: 'burn-timer-sync',
+      senderId: selfId,
+      alias: myProfile.alias,
+      seconds: cleanSec
+    });
+  }
+  if (!silentToast) {
+    const label = cleanSec === 0 ? '关闭阅后即焚' : `开启阅后 ${cleanSec} 秒自动即焚`;
+    showToast(peerAlias ? `🔥 ${peerAlias} 已将会话设为「${label}」` : `🔥 已${label}`);
+  }
+}
+
+if (burnTimerSelectEl) {
+  burnTimerSelectEl.addEventListener('change', () => {
+    applyBurnTimerSetting(Number(burnTimerSelectEl.value) || 0, { notifyPeer: true });
+  });
+}
+
+// 10.3 防窥毛玻璃遮罩切换（发出的消息默认打码，点击才显影）
 function toggleWaxSealMode() {
   isWaxSealMode = !isWaxSealMode;
   if (waxSealToggleBtn) {
     waxSealToggleBtn.classList.toggle('is-active', isWaxSealMode);
     waxSealToggleBtn.setAttribute('aria-pressed', String(isWaxSealMode));
-    waxSealToggleBtn.textContent = isWaxSealMode ? '🧧 火漆: 开' : '🧧 火漆';
-  }
-  if (messageInputEl) {
-    messageInputEl.placeholder = isWaxSealMode
-      ? '🧧 朱砂火漆模式：发出的私语与图片需长按启封，阅后 5 秒即焚...'
-      : '写下此刻私语（支持粘贴图片/视频，回车发送）...';
+    waxSealToggleBtn.textContent = isWaxSealMode ? '👁️ 防窥:开' : '👁️ 防窥';
   }
   showToast(
     isWaxSealMode
-      ? '🧧 已开启朱砂火漆：发出的消息需长按启封，阅后 5 秒双向化作飞灰'
-      : '已关闭朱砂火漆模式'
+      ? '👁️ 已开启防窥遮罩：发出的消息默认毛玻璃打码，需点击后才显影'
+      : '已关闭防窥遮罩'
   );
 }
 
@@ -4275,7 +4864,51 @@ if (waxSealToggleBtn) {
   waxSealToggleBtn.addEventListener('click', toggleWaxSealMode);
 }
 
-// 10.3 提笔微澜（诗意输入与录音实时感知）
+// 10.4 会话内关键字即时检索
+function updateChatSearchFilter(keyword) {
+  currentSearchKeyword = (keyword || '').trim().toLowerCase();
+  let matchCount = 0;
+  for (const msg of messages) {
+    if (msg.revoked || msg.waxBurned) continue;
+    const hit =
+      !currentSearchKeyword ||
+      (msg.text && msg.text.toLowerCase().includes(currentSearchKeyword)) ||
+      (msg.caption && msg.caption.toLowerCase().includes(currentSearchKeyword)) ||
+      (msg.fileName && msg.fileName.toLowerCase().includes(currentSearchKeyword));
+    if (hit) matchCount += 1;
+  }
+  if (chatSearchCountEl) {
+    chatSearchCountEl.textContent = currentSearchKeyword ? `${matchCount} 条匹配` : '全部';
+  }
+  refreshAllMessagesInDOM();
+}
+
+if (toggleSearchBtn && chatSearchBarEl) {
+  toggleSearchBtn.addEventListener('click', () => {
+    const willShow = chatSearchBarEl.classList.contains('hidden');
+    chatSearchBarEl.classList.toggle('hidden', !willShow);
+    if (willShow && chatSearchInputEl) {
+      chatSearchInputEl.focus();
+    } else {
+      if (chatSearchInputEl) chatSearchInputEl.value = '';
+      updateChatSearchFilter('');
+    }
+  });
+}
+if (chatSearchInputEl) {
+  chatSearchInputEl.addEventListener('input', () => {
+    updateChatSearchFilter(chatSearchInputEl.value);
+  });
+}
+if (closeSearchBtn && chatSearchBarEl) {
+  closeSearchBtn.addEventListener('click', () => {
+    chatSearchBarEl.classList.add('hidden');
+    if (chatSearchInputEl) chatSearchInputEl.value = '';
+    updateChatSearchFilter('');
+  });
+}
+
+// 10.5 对方正在输入 / 正在录音 实时提示
 function broadcastPoeticPresence(action = 'typing') {
   if (!activeRoomId || isSessionTerminated) return;
   const now = Date.now();
@@ -4293,16 +4926,26 @@ function handleRemotePoeticPresence(alias, action) {
   if (!poeticPresenceBarEl || !poeticPresenceTextEl) return;
   poeticPresenceTextEl.textContent =
     action === 'recording'
-      ? `🎙️ ${alias} 正录下尺素清音...`
-      : `✒️ ${alias} 正提笔斟酌...`;
+      ? `🎙️ ${alias} 正在录制语音...`
+      : `⌨️ ${alias} 正在输入...`;
   poeticPresenceBarEl.classList.remove('hidden');
   if (remotePresenceHideTimer) clearTimeout(remotePresenceHideTimer);
   remotePresenceHideTimer = setTimeout(() => {
     poeticPresenceBarEl.classList.add('hidden');
-  }, 3200);
+  }, 3000);
 }
 
-// 10.4 3 秒防误触散场缓冲条（随风散去 / 话已燃尽 可随时撤销）
+function hideRemotePoeticPresence() {
+  if (remotePresenceHideTimer) {
+    clearTimeout(remotePresenceHideTimer);
+    remotePresenceHideTimer = null;
+  }
+  if (poeticPresenceBarEl) {
+    poeticPresenceBarEl.classList.add('hidden');
+  }
+}
+
+// 10.6 3 秒防误触清屏/销毁确认条
 function cancelPendingFarewellCountdown() {
   if (pendingFarewellTimer) {
     clearInterval(pendingFarewellTimer);
@@ -4323,8 +4966,8 @@ function startFarewellCountdown(mode = 'scattered') {
     if (!farewellConfirmTextEl) return;
     farewellConfirmTextEl.textContent =
       mode === 'burned'
-        ? `🔥 即将彻底销毁本次私语连接（${remaining} 秒后生效，点击右侧可立即撤销）...`
-        : `🍃 即将随风散去今日私语记录，保留长椅约定（${remaining} 秒后生效）...`;
+        ? `🔥 即将彻底销毁本次加密会话（${remaining} 秒后生效，点击右侧可取消）...`
+        : `🧹 即将清空当前聊天记录，保留暗语约定（${remaining} 秒后生效）...`;
   };
 
   updateText();
@@ -4347,11 +4990,11 @@ function startFarewellCountdown(mode = 'scattered') {
 if (farewellCancelBtn) {
   farewellCancelBtn.addEventListener('click', () => {
     cancelPendingFarewellCountdown();
-    showToast('已撤销散场操作，继续安心私语');
+    showToast('已取消操作');
   });
 }
 
-// 10.5 瞬时雾化隐私屏（防窥护盾 + Android FLAG_SECURE 硬件防截屏联动）
+// 10.7 老板键工作备忘录伪装（双击 Esc / Alt+P / 点击顶部「📝 伪装」一键切换为真实可用的工作备忘录）
 function setPrivacyShieldState(active) {
   isPrivacyShieldActive = Boolean(active);
   if (privacyShieldOverlayEl) {
@@ -4360,6 +5003,7 @@ function setPrivacyShieldState(active) {
   if (privacyShieldBtn) {
     privacyShieldBtn.classList.toggle('is-active', isPrivacyShieldActive);
   }
+  document.title = isPrivacyShieldActive ? 'QuickNotes · 个人工作备忘录' : DEFAULT_DOC_TITLE;
   if (
     window.SiyuAndroidBridge &&
     typeof window.SiyuAndroidBridge.setPrivacyScreenShield === 'function'
@@ -4377,8 +5021,8 @@ if (privacyShieldBtn) {
     setPrivacyShieldState(!isPrivacyShieldActive);
   });
 }
-if (privacyShieldOverlayEl) {
-  privacyShieldOverlayEl.addEventListener('click', () => {
+if (exitDisguiseBtn) {
+  exitDisguiseBtn.addEventListener('click', () => {
     setPrivacyShieldState(false);
   });
 }
@@ -4386,358 +5030,55 @@ window.addEventListener('keydown', (e) => {
   if (e.altKey && (e.key === 'p' || e.key === 'P')) {
     e.preventDefault();
     setPrivacyShieldState(!isPrivacyShieldActive);
+    return;
+  }
+  if (e.key === 'Escape') {
+    const now = Date.now();
+    if (now - lastEscPressAt < 420) {
+      e.preventDefault();
+      lastEscPressAt = 0;
+      setPrivacyShieldState(!isPrivacyShieldActive);
+    } else {
+      lastEscPressAt = now;
+    }
   }
 });
 
-// 10.6 WebAudio 东方自然白噪音合成器（江南夜雨 / 竹林晚风 / 冬夜围炉 / 空灵颂钵）
-function stopOrientalSoundscapeEngine() {
-  if (soundscapeCleanupFn) {
-    try {
-      soundscapeCleanupFn();
-    } catch {
-      // 忽略异常
-    }
-    soundscapeCleanupFn = null;
-  }
-}
-
-function applyOrientalSoundscape(preset = 'off', { notifyPeer = true, peerAlias = '' } = {}) {
-  currentSoundscape = preset || 'off';
-  if (soundscapeSelectEl && soundscapeSelectEl.value !== currentSoundscape) {
-    soundscapeSelectEl.value = currentSoundscape;
-  }
-  stopOrientalSoundscapeEngine();
-
-  if (currentSoundscape === 'off') {
-    if (notifyPeer && activeRoomId && !isSessionTerminated) {
-      broadcastEnvelopePacket({
-        kind: 'soundscape-sync',
-        senderId: selfId,
-        alias: myProfile.alias,
-        soundscape: 'off'
-      });
-    }
-    return;
-  }
-
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!soundscapeAudioCtx) {
-      soundscapeAudioCtx = new AudioCtx();
-    }
-    if (soundscapeAudioCtx.state === 'suspended') {
-      soundscapeAudioCtx.resume();
-    }
-
-    const ctx = soundscapeAudioCtx;
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(0.001, ctx.currentTime);
-    masterGain.gain.exponentialRampToValueAtTime(0.085, ctx.currentTime + 1.2);
-    masterGain.connect(ctx.destination);
-
-    const intervals = [];
-    const nodes = [masterGain];
-
-    if (currentSoundscape === 'rain' || currentSoundscape === 'bamboo' || currentSoundscape === 'hearth') {
-      // 生成柔和粉红/棕褐噪声基底
-      const bufferSize = ctx.sampleRate * 3;
-      const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const output = noiseBuffer.getChannelData(0);
-      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-      for (let i = 0; i < bufferSize; i++) {
-        const white = Math.random() * 2 - 1;
-        b0 = 0.99886 * b0 + white * 0.0555179;
-        b1 = 0.99332 * b1 + white * 0.0750759;
-        b2 = 0.96900 * b2 + white * 0.1538520;
-        b3 = 0.86650 * b3 + white * 0.3104856;
-        b4 = 0.55000 * b4 + white * 0.5329522;
-        b5 = -0.7616 * b5 - white * 0.0168980;
-        output[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.04;
-        b6 = white * 0.115926;
-      }
-
-      const noiseNode = ctx.createBufferSource();
-      noiseNode.buffer = noiseBuffer;
-      noiseNode.loop = true;
-
-      const filter = ctx.createBiquadFilter();
-      if (currentSoundscape === 'rain') {
-        filter.type = 'bandpass';
-        filter.frequency.value = 920;
-        filter.Q.value = 0.7;
-      } else if (currentSoundscape === 'bamboo') {
-        filter.type = 'bandpass';
-        filter.frequency.value = 420;
-        filter.Q.value = 2.4;
-        // 晚风呼吸起伏调制
-        const lfo = ctx.createOscillator();
-        const lfoGain = ctx.createGain();
-        lfo.frequency.value = 0.16;
-        lfoGain.gain.value = 210;
-        lfo.connect(lfoGain);
-        lfoGain.connect(filter.frequency);
-        lfo.start();
-        nodes.push(lfo, lfoGain);
-      } else {
-        filter.type = 'lowpass';
-        filter.frequency.value = 340;
-      }
-
-      noiseNode.connect(filter);
-      filter.connect(masterGain);
-      noiseNode.start();
-      nodes.push(noiseNode, filter);
-    }
-
-    if (currentSoundscape === 'bowl') {
-      const strikeBowl = () => {
-        const now = ctx.currentTime;
-        const freqs = [256, 512, 768.5];
-        freqs.forEach((f, idx) => {
-          const osc = ctx.createOscillator();
-          const g = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(f, now);
-          g.gain.setValueAtTime(0.0001, now);
-          g.gain.exponentialRampToValueAtTime(0.05 / (idx + 1), now + 0.12);
-          g.gain.exponentialRampToValueAtTime(0.0001, now + 5.2);
-          osc.connect(g);
-          g.connect(masterGain);
-          osc.start(now);
-          osc.stop(now + 5.4);
-        });
-      };
-      strikeBowl();
-      intervals.push(setInterval(strikeBowl, 7200));
-    }
-
-    soundscapeCleanupFn = () => {
-      intervals.forEach((id) => clearInterval(id));
-      nodes.forEach((n) => {
-        try {
-          if (typeof n.stop === 'function') n.stop();
-          n.disconnect();
-        } catch {
-          // 忽略异常
-        }
-      });
-    };
-
-    const labels = {
-      rain: '🌧️ 江南夜雨',
-      bamboo: '🎋 竹林晚风',
-      hearth: '🔥 冬夜围炉',
-      bowl: '🥣 空灵颂钵'
-    };
-    const labelStr = labels[currentSoundscape] || currentSoundscape;
-    if (notifyPeer && activeRoomId && !isSessionTerminated) {
-      broadcastEnvelopePacket({
-        kind: 'soundscape-sync',
-        senderId: selfId,
-        alias: myProfile.alias,
-        soundscape: currentSoundscape
-      });
-      showToast(`已开启共鸣声景「${labelStr}」并与对方同步`);
-    } else if (peerAlias) {
-      showToast(`${peerAlias} 与你共听「${labelStr}」`);
-    }
-  } catch {
-    // 忽略浏览器自动播放限制
-  }
-}
-
-if (soundscapeSelectEl) {
-  soundscapeSelectEl.addEventListener('change', () => {
-    applyOrientalSoundscape(soundscapeSelectEl.value, { notifyPeer: true });
-  });
-}
-
-// 10.7 东方诗笺密函工坊（Canvas 海报渲染 + 微信/小红书防拦截密令复制 + 剪贴板秒入）
-function buildPoeticInviteTokenString() {
-  if (!activeRoomId) return '';
-  if (isCurrentBenchRoom && currentBenchPhrase) {
-    const pinPart = currentBenchPin ? `#${currentBenchPin}` : '';
-    return `〖栖迟密令·${currentBenchPhrase}${pinPart}〗「锦书已寄，长椅候君——复制整段文字打开私语2.0即可一键赴约」`;
-  }
-  return `〖栖迟密令·${activeRoomId}〗「竹露滴清响，栖迟候故人——复制整段文字打开私语2.0即可一键入席」`;
-}
-
-function renderInvitationPosterCanvas() {
-  if (!invitationPosterCanvasEl) return;
-  const ctx = invitationPosterCanvasEl.getContext('2d');
-  if (!ctx) return;
-  const W = invitationPosterCanvasEl.width;
-  const H = invitationPosterCanvasEl.height;
-
-  // 宣纸渐变底色
-  const grad = ctx.createLinearGradient(0, 0, W, H);
-  grad.addColorStop(0, '#FAF6EE');
-  grad.addColorStop(1, '#EFE7D6');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, W, H);
-
-  // 雅致双线外框
-  ctx.strokeStyle = 'rgba(94, 75, 139, 0.32)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(22, 22, W - 44, H - 44);
-  ctx.strokeStyle = 'rgba(181, 137, 75, 0.25)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(30, 30, W - 60, H - 60);
-
-  // 右上角朱砂印章
-  ctx.fillStyle = '#B83B2A';
-  ctx.fillRect(W - 92, 46, 44, 44);
-  ctx.fillStyle = '#FAF6EE';
-  ctx.font = 'bold 20px "Noto Serif SC", "Songti SC", serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('栖迟', W - 70, 75);
-
-  // 标题与副标题
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#241F26';
-  ctx.font = '600 32px "Noto Serif SC", "Songti SC", serif';
-  ctx.fillText('私语 2.0 · 栖迟庭', 52, 92);
-
-  ctx.fillStyle = '#6E6672';
-  ctx.font = '16px "Noto Serif SC", serif';
-  ctx.fillText('双盲零知识加密 · 阅后散入清风', 52, 126);
-
-  // 诗句正文
-  ctx.fillStyle = '#38303C';
-  ctx.font = '22px "Noto Serif SC", serif';
-  const line1 = isCurrentBenchRoom && currentBenchPhrase
-    ? `「凭暗语赴约：${currentBenchPhrase}${currentBenchPin ? ' · 门牌 #' + currentBenchPin : ''}」`
-    : '「月色入庭阶，执手候故人」';
-  ctx.fillText(line1, 52, 198);
-
-  ctx.font = '16px sans-serif';
-  ctx.fillStyle = '#5E4B8B';
-  ctx.fillText(`来自「${myProfile.alias || '听风'}」的专属加密邀约`, 52, 240);
-
-  // 底部密令框
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-  ctx.fillRect(52, 286, W - 104, 128);
-  ctx.strokeStyle = 'rgba(94, 75, 139, 0.24)';
-  ctx.strokeRect(52, 286, W - 104, 128);
-
-  ctx.fillStyle = '#6E6672';
-  ctx.font = '13px monospace';
-  ctx.fillText(`E2EE 指纹: ${currentKeyFingerprint || 'AES-GCM-256'}`, 70, 318);
-  ctx.fillText(`盲化路由: ${activePublicRouteId || 'qichi_blind'}`, 70, 344);
-
-  ctx.fillStyle = '#241F26';
-  ctx.font = 'bold 14px sans-serif';
-  const shortLink = (inviteLinkInputEl && inviteLinkInputEl.value)
-    ? inviteLinkInputEl.value.slice(0, 52) + (inviteLinkInputEl.value.length > 52 ? '...' : '')
-    : window.location.origin;
-  ctx.fillText(`赴约地址: ${shortLink}`, 70, 382);
-}
-
-function openCardStudioModal() {
-  if (!cardStudioModalEl) return;
-  if (poeticInviteTokenTextEl) {
-    poeticInviteTokenTextEl.textContent = buildPoeticInviteTokenString();
-  }
-  renderInvitationPosterCanvas();
-  cardStudioModalEl.classList.remove('hidden');
-}
-
-function closeCardStudioModal() {
-  if (cardStudioModalEl) {
-    cardStudioModalEl.classList.add('hidden');
-  }
-}
-
-if (openCardStudioBtn) {
-  openCardStudioBtn.addEventListener('click', openCardStudioModal);
-}
-if (closeCardStudioBtn) {
-  closeCardStudioBtn.addEventListener('click', closeCardStudioModal);
-}
-if (copyPoeticTokenBtn) {
-  copyPoeticTokenBtn.addEventListener('click', async () => {
-    const tokenText = buildPoeticInviteTokenString();
-    if (!tokenText) return;
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(tokenText);
-      }
-      showToast('📜 栖迟诗笺密令已复制，可直接粘贴至微信/小红书');
-    } catch {
-      showToast('已生成诗笺密令');
-    }
-  });
-}
-if (downloadPosterBtn && invitationPosterCanvasEl) {
-  downloadPosterBtn.addEventListener('click', () => {
-    try {
-      const dataUrl = invitationPosterCanvasEl.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = `siyu-2.0-invitation-${Date.now()}.png`;
-      a.click();
-      showToast('🖼️ 东方诗笺海报已保存');
-    } catch {
-      showToast('海报导出失败');
-    }
-  });
-}
-
-// 首页点击“📋 粘贴诗笺密令秒入”
+// 10.8 首页“📋 粘贴剪贴板口令”快捷进入
 if (pasteTokenQuickBtn) {
   pasteTokenQuickBtn.addEventListener('click', async () => {
     try {
       if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
         const clipText = (await navigator.clipboard.readText()).trim();
         if (clipText) {
-          const directId = extractDirectRoomIdFromText(clipText);
-          if (directId) {
-            enterRoom(directId, {
-              isCreator: false,
-              isBenchRoom: directId.startsWith('bench_')
-            });
-            showToast('✨ 已识别剪贴板中的栖迟密令，正在入席...');
-            return;
+          if (benchPhraseInputEl) {
+            benchPhraseInputEl.value = clipText;
           }
-          // 检查是否为带暗语的诗笺密令 〖栖迟密令·暗语#门牌〗
-          const tokenMatch = clipText.match(/〖(?:栖迟密令|私语密令)[·:：]([^〗]+)〗/);
-          if (tokenMatch && tokenMatch[1]) {
-            const inner = tokenMatch[1].trim();
-            const [phrasePart, pinPart] = inner.split('#');
-            const derivedId = await deriveBenchRoomIdFromPhrase(phrasePart, pinPart || '');
-            if (derivedId) {
-              enterRoom(derivedId, {
-                isCreator: false,
-                isBenchRoom: true,
-                benchPhrase: phrasePart,
-                benchPin: pinPart || ''
-              });
-              showToast(`✨ 已凭诗笺密令「${phrasePart}」入席`);
-              return;
-            }
-          }
+          await confirmEnterBenchRoom();
+          return;
         }
       }
     } catch {
-      // 浏览器未授权直接读取剪贴板时回退至弹窗粘贴
+      // 浏览器未授权直接读取剪贴板时引导手动粘贴
     }
-    openBenchModal();
-    showToast('请在输入框中粘贴收到的〖栖迟密令〗或链接');
+    if (benchPhraseInputEl) {
+      benchPhraseInputEl.focus();
+    }
+    showToast('请直接在输入框中 Ctrl+V 粘贴邀请链接或口令');
   });
 }
 
-// 10.8 双盲零知识加密验真抽屉（实时展示盲化路由 Topic 与端到端密钥指纹分离）
+// 10.9 双盲零知识加密验真弹窗
 function openZkInspectorModal() {
   if (!zkInspectorModalEl) return;
   if (zkRouteTopicValEl) {
     zkRouteTopicValEl.textContent = activePublicRouteId
       ? `siyu-v3/qichi/${activePublicRouteId}/live`
-      : '尚未入席';
+      : '尚未连接';
   }
   if (zkKeyFingerprintValEl) {
     zkKeyFingerprintValEl.textContent = currentKeyFingerprint
-      ? `AES-GCM-256 · ${currentKeyFingerprint} (仅驻留本机 WebCrypto)`
+      ? `AES-GCM-256 · ${currentKeyFingerprint} (仅驻留本机内存)`
       : '等待派生';
   }
   if (zkSampleCiphertextValEl) {
@@ -4761,7 +5102,7 @@ if (closeZkModalBtn) {
   closeZkModalBtn.addEventListener('click', closeZkInspectorModal);
 }
 
-// 10.9 散场零知识无痕纪念票根更新与 PNG 导出
+// 10.10 销毁证明回执卡片更新与导出
 function updateSouvenirTicketDOM() {
   const now = new Date();
   const dateStr = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -4772,7 +5113,7 @@ function updateSouvenirTicketDOM() {
     ticketPeersLineEl.textContent = `${lastSessionSouvenir.selfAlias} ⇄ ${lastSessionSouvenir.peerAlias}`;
   }
   if (ticketStatsLineEl) {
-    ticketStatsLineEl.textContent = `共叙 ${lastSessionSouvenir.durationMinutes} 分钟 · 往来 ${lastSessionSouvenir.messageCount} 封尺素 · 声景「${lastSessionSouvenir.soundscapeLabel}」 · 0 字节留存`;
+    ticketStatsLineEl.textContent = `通话时长 ${lastSessionSouvenir.durationMinutes} 分钟 · 共计 ${lastSessionSouvenir.messageCount} 条加密消息已从内存彻底归零 · 0 字节留存`;
   }
 }
 
@@ -4780,45 +5121,45 @@ if (downloadTicketBtn) {
   downloadTicketBtn.addEventListener('click', () => {
     const canvas = document.createElement('canvas');
     canvas.width = 680;
-    canvas.height = 320;
+    canvas.height = 300;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = '#FAF6EE';
+    ctx.fillStyle = '#0F172A';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = 'rgba(94, 75, 139, 0.35)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
     ctx.lineWidth = 2;
-    ctx.strokeRect(18, 18, canvas.width - 36, canvas.height - 36);
+    ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
 
-    ctx.fillStyle = '#5E4B8B';
-    ctx.font = 'bold 16px "Noto Serif SC", serif';
-    ctx.fillText('栖迟庭 · 散场无痕纪念票根', 42, 62);
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('私语 2.0 · 端到端零知识会话销毁证明', 42, 62);
 
-    ctx.fillStyle = '#6E6672';
+    ctx.fillStyle = '#94A3B8';
     ctx.font = '14px monospace';
     ctx.fillText(ticketDateStrEl ? ticketDateStrEl.textContent : '', 460, 62);
 
-    ctx.fillStyle = '#241F26';
-    ctx.font = 'bold 28px "Noto Serif SC", serif';
-    ctx.fillText(`${lastSessionSouvenir.selfAlias}  ⇄  ${lastSessionSouvenir.peerAlias}`, 42, 138);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText(`${lastSessionSouvenir.selfAlias}  ⇄  ${lastSessionSouvenir.peerAlias}`, 42, 132);
 
-    ctx.fillStyle = '#38303C';
-    ctx.font = '16px sans-serif';
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '15px sans-serif';
     ctx.fillText(
-      `共叙 ${lastSessionSouvenir.durationMinutes} 分钟 · 往来 ${lastSessionSouvenir.messageCount} 封尺素 · 声景「${lastSessionSouvenir.soundscapeLabel}」`,
+      `会话时长 ${lastSessionSouvenir.durationMinutes} 分钟 · 共计 ${lastSessionSouvenir.messageCount} 条加密消息已彻底归零`,
       42,
-      195
+      188
     );
 
-    ctx.fillStyle = '#2E7D5B';
+    ctx.fillStyle = '#34D399';
     ctx.font = '13px monospace';
-    ctx.fillText('ZERO-KNOWLEDGE VERIFIED · 聊天原文已在双方内存归零销毁 (0 Bytes Stored)', 42, 256);
+    ctx.fillText('ZERO-KNOWLEDGE VERIFIED · 0 Bytes Stored on Relay or Disk', 42, 244);
 
     const a = document.createElement('a');
     a.href = canvas.toDataURL('image/png');
-    a.download = `siyu-2.0-souvenir-ticket-${Date.now()}.png`;
+    a.download = `siyu-2.0-receipt-${Date.now()}.png`;
     a.click();
-    showToast('🎫 零知识散场纪念票根已导出');
+    showToast('📥 销毁回执图片已保存');
   });
 }
 
@@ -4851,20 +5192,12 @@ window.handleAndroidBackPress = function handleAndroidBackPress() {
     setPrivacyShieldState(false);
     return true;
   }
-  if (cardStudioModalEl && !cardStudioModalEl.classList.contains('hidden')) {
-    closeCardStudioModal();
-    return true;
-  }
   if (zkInspectorModalEl && !zkInspectorModalEl.classList.contains('hidden')) {
     closeZkInspectorModal();
     return true;
   }
   if (imageLightboxEl && !imageLightboxEl.classList.contains('hidden')) {
     closeImageLightbox();
-    return true;
-  }
-  if (benchModalEl && !benchModalEl.classList.contains('hidden')) {
-    closeBenchModal();
     return true;
   }
   if (emojiPickerPopoverEl && !emojiPickerPopoverEl.classList.contains('hidden')) {
@@ -4884,7 +5217,7 @@ window.handleAndroidBackPress = function handleAndroidBackPress() {
 
 // ==================== 应用启动入口：检查 URL #room=<房间ID> ====================
 (function bootstrap() {
-  applyOrientalTheme(0);
+  applyImTheme(currentThemeIndex);
   const apkLinkEl = document.getElementById('download-apk-link');
   if (apkLinkEl && isRunningInAndroidApp()) {
     apkLinkEl.classList.add('hidden');
