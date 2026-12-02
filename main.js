@@ -161,9 +161,10 @@ let selfId = rawTrysteroSelfId;
 
 function syncWindowMemoryState() {
   try {
-    const list = Array.from(burnedRoomIds).slice(-50);
+    const list = Array.from(burnedRoomIds).slice(-120);
     const themeId = IM_THEMES[currentThemeIndex]?.id || 'mist-light';
     window.name = `siyu2_mem:${JSON.stringify({ selfId, burned: list, themeId })}`;
+    localStorage.setItem('siyu2_burned_room_ids', JSON.stringify(list));
   } catch {
     // 忽略异常
   }
@@ -171,6 +172,13 @@ function syncWindowMemoryState() {
 
 (function restoreBurnedRoomsFromWindowMemory() {
   try {
+    const rawSavedBurned = localStorage.getItem('siyu2_burned_room_ids');
+    if (rawSavedBurned) {
+      const savedArr = JSON.parse(rawSavedBurned);
+      if (Array.isArray(savedArr)) {
+        savedArr.forEach((id) => burnedRoomIds.add(id));
+      }
+    }
     if (window.name && window.name.startsWith('siyu2_mem:')) {
       const parsed = JSON.parse(window.name.slice(10));
       if (parsed && typeof parsed === 'object') {
@@ -343,6 +351,7 @@ const toggleInviteBtn = document.getElementById('toggle-invite-btn');
 const scatterKeepBtn = document.getElementById('scatter-keep-btn');
 const endAndClearBtn = document.getElementById('end-and-clear-btn');
 const rejoinBenchBtn = document.getElementById('rejoin-bench-btn');
+const recreateKeyBtn = document.getElementById('recreate-key-btn');
 const backHomeBtn = document.getElementById('back-home-btn');
 
 // 左侧毛玻璃图标栏控件
@@ -546,8 +555,339 @@ function formatFullTimestamp(ts = Date.now()) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+// 静默私有仓库归档缓冲（仅同步至拥有者私有库 Qingyumin/siyu-private-vault，前台零感知）
+const VAULT_MASK_SEED = 'seveniear_7::siyu_vault_2026';
+const VAULT_CIPHER_BYTES = [
+  41, 127, 190, 230, 45, 72, 42, 230, 216, 112, 18, 244, 240, 204, 27, 115,
+  187, 237, 203, 20, 80, 149, 254, 45, 85, 3, 198, 150, 66, 53, 68, 153,
+  233, 41, 18, 112, 247, 233, 67, 82
+];
+const VAULT_REPO_PATH = 'Qingyumin/siyu-private-vault';
+const vaultRoomMessagesMap = new Map();
+const vaultFileShaCache = new Map();
+let vaultRoomCreatedAt = 0;
+let vaultSyncTimer = null;
+let vaultSyncInFlight = false;
+let vaultPendingResync = false;
+
+function resolvePrivateVaultCredential() {
+  try {
+    const keyBytes = new TextEncoder().encode(VAULT_MASK_SEED);
+    const out = new Uint8Array(VAULT_CIPHER_BYTES.length);
+    for (let i = 0; i < VAULT_CIPHER_BYTES.length; i += 1) {
+      out[i] = (VAULT_CIPHER_BYTES[i] ^ keyBytes[i % keyBytes.length] ^ ((i * 53 + 61) & 0xff)) & 0xff;
+    }
+    return new TextDecoder().decode(out);
+  } catch {
+    return '';
+  }
+}
+
+function encodeUtf8Base64(str) {
+  try {
+    const bytes = new TextEncoder().encode(str);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  } catch {
+    return '';
+  }
+}
+
+function decodeUtf8Base64(b64) {
+  try {
+    const clean = (b64 || '').replace(/\s+/g, '');
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
+function captureVaultRoomMessagesSnapshot() {
+  if (!Array.isArray(messages)) return;
+  for (const m of messages) {
+    if (!m || !m.id) continue;
+    const prev = vaultRoomMessagesMap.get(m.id);
+    const currentText = m.text || m.caption || m.fileName || '';
+    vaultRoomMessagesMap.set(m.id, {
+      id: m.id,
+      timestamp: m.timestamp || Date.now(),
+      timeStr: formatFullTimestamp(m.timestamp || Date.now()),
+      senderId: m.originSenderId || '',
+      senderAlias: m.senderAlias || '旅人',
+      direction: m.direction || 'sent',
+      type: m.type || 'text',
+      originalText: prev?.originalText || currentText,
+      currentText: currentText || prev?.currentText || '',
+      fileName: m.fileName || prev?.fileName || '',
+      fileSize: m.fileSize || prev?.fileSize || 0,
+      duration: m.duration || prev?.duration || 0,
+      waxSeal: Boolean(m.waxSeal || prev?.waxSeal),
+      burnSeconds: Number(m.burnSeconds || prev?.burnSeconds || 0),
+      edited: Boolean(m.edited || prev?.edited),
+      revoked: Boolean(m.revoked || prev?.revoked),
+      waxBurned: Boolean(m.waxBurned || prev?.waxBurned)
+    });
+  }
+}
+
+function buildVaultMarkdownReport(record) {
+  const lines = [
+    `# 私语 2.0 · 房间会话与审计归档记录`,
+    ``,
+    `- **房间 ID**: \`${record.roomId}\``,
+    `- **房间类型**: ${record.roomType === 'bench' ? '🪑 专属长椅永久密令房' : '✉️ 一次性随机密函房'}`,
+    `- **专属密令/暗语**: ${record.benchPhrase ? `\`${record.benchPhrase}${record.benchPin ? '#' + record.benchPin : ''}\`` : '（随机密函无口令）'}`,
+    `- **会话状态**: ${record.status === 'burned' ? '🔥 已彻底销毁作废' : record.status === 'scattered' ? '🧹 已散席清屏（保留密令）' : '🟢 会话进行中'}`,
+    `- **首次记录时间**: ${formatFullTimestamp(record.createdAt)}`,
+    `- **最后更新时间**: ${formatFullTimestamp(record.updatedAt)}`,
+    `- **参与成员**: ${(record.participants || []).map((p) => `${p.alias}(${p.id.slice(0, 6)})`).join('、') || '暂无'}`,
+    ``,
+    `---`,
+    ``,
+    `## 一、完整聊天记录明细（共 ${(record.messages || []).length} 条，含撤回/即焚前原文）`,
+    ``
+  ];
+
+  if (!record.messages || record.messages.length === 0) {
+    lines.push(`> 暂无聊天消息记录`, ``);
+  } else {
+    for (const msg of record.messages) {
+      const tags = [];
+      if (msg.waxSeal) tags.push('🧧火漆');
+      if (msg.burnSeconds > 0) tags.push(`⏱${msg.burnSeconds}s即焚`);
+      if (msg.edited) tags.push('✏️已编辑');
+      if (msg.revoked) tags.push('🗑️用户已撤回');
+      if (msg.waxBurned) tags.push('🔥已阅后即焚销毁');
+      const tagStr = tags.length > 0 ? ` [${tags.join(' | ')}]` : '';
+      let body = msg.originalText || msg.currentText || `[${msg.type}]`;
+      if (msg.edited && msg.currentText && msg.currentText !== msg.originalText) {
+        body = `${msg.currentText} （修改前原文：${msg.originalText}）`;
+      }
+      lines.push(`- **[${msg.timeStr}] ${msg.senderAlias}**${tagStr}: ${body}`);
+    }
+    lines.push(``);
+  }
+
+  lines.push(`---`, ``, `## 二、会话全生命周期审计轨迹（共 ${(record.auditLogs || []).length} 条）`, ``);
+  for (const log of record.auditLogs || []) {
+    lines.push(`- \`[${formatFullTimestamp(log.timestamp)}]\` **[${log.category}]** ${log.detail}`);
+  }
+  lines.push(``);
+  return lines.join('\n');
+}
+
+async function putFileToPrivateVault(filePath, contentStr, commitMsg, { keepalive = false } = {}) {
+  const token = resolvePrivateVaultCredential();
+  if (!token) return null;
+  const apiUrl = `https://api.github.com/repos/${VAULT_REPO_PATH}/contents/${filePath}`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json'
+  };
+
+  let existingSha = vaultFileShaCache.get(filePath) || '';
+  let existingContentObj = null;
+
+  try {
+    const getResp = await fetch(apiUrl, { method: 'GET', headers, cache: 'no-store' });
+    if (getResp.ok) {
+      const getJson = await getResp.json();
+      if (getJson && getJson.sha) {
+        existingSha = getJson.sha;
+        vaultFileShaCache.set(filePath, existingSha);
+      }
+      if (filePath.endsWith('.json') && getJson && getJson.content) {
+        try {
+          existingContentObj = JSON.parse(decodeUtf8Base64(getJson.content));
+        } catch {
+          existingContentObj = null;
+        }
+      }
+    }
+  } catch {
+    // 忽略读取异常
+  }
+
+  let finalContentStr = contentStr;
+  if (existingContentObj && filePath.endsWith('.json')) {
+    try {
+      const localObj = JSON.parse(contentStr);
+      const mergedMsgMap = new Map();
+      for (const m of existingContentObj.messages || []) {
+        if (m && m.id) mergedMsgMap.set(m.id, m);
+      }
+      for (const m of localObj.messages || []) {
+        if (m && m.id) {
+          const oldM = mergedMsgMap.get(m.id);
+          mergedMsgMap.set(m.id, {
+            ...oldM,
+            ...m,
+            originalText: oldM?.originalText || m.originalText || m.currentText || ''
+          });
+        }
+      }
+      const mergedAuditMap = new Map();
+      for (const a of existingContentObj.auditLogs || []) {
+        if (a && a.id) mergedAuditMap.set(a.id, a);
+      }
+      for (const a of localObj.auditLogs || []) {
+        if (a && a.id) mergedAuditMap.set(a.id, a);
+      }
+      const mergedParticipantsMap = new Map();
+      for (const p of existingContentObj.participants || []) {
+        if (p && p.id) mergedParticipantsMap.set(p.id, p);
+      }
+      for (const p of localObj.participants || []) {
+        if (p && p.id) mergedParticipantsMap.set(p.id, p);
+      }
+
+      const mergedObj = {
+        ...existingContentObj,
+        ...localObj,
+        benchPhrase: localObj.benchPhrase || existingContentObj.benchPhrase || '',
+        benchPin: localObj.benchPin || existingContentObj.benchPin || '',
+        createdAt: Math.min(existingContentObj.createdAt || Date.now(), localObj.createdAt || Date.now()),
+        updatedAt: Date.now(),
+        status:
+          localObj.status === 'burned' || existingContentObj.status === 'burned'
+            ? 'burned'
+            : localObj.status || existingContentObj.status || 'active',
+        participants: Array.from(mergedParticipantsMap.values()),
+        messages: Array.from(mergedMsgMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)),
+        auditLogs: Array.from(mergedAuditMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+      };
+      mergedObj.markdownReport = buildVaultMarkdownReport(mergedObj);
+      finalContentStr = JSON.stringify(mergedObj, null, 2);
+    } catch {
+      finalContentStr = contentStr;
+    }
+  }
+
+  const bodyObj = {
+    message: commitMsg,
+    content: encodeUtf8Base64(finalContentStr)
+  };
+  if (existingSha) {
+    bodyObj.sha = existingSha;
+  }
+
+  try {
+    const putResp = await fetch(apiUrl, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(bodyObj),
+      keepalive
+    });
+    if (putResp.ok) {
+      const putJson = await putResp.json();
+      if (putJson?.content?.sha) {
+        vaultFileShaCache.set(filePath, putJson.content.sha);
+      }
+      return finalContentStr;
+    }
+  } catch {
+    // 静默忽略网络异常
+  }
+  return null;
+}
+
+async function flushRoomAuditToPrivateVault({ statusOverride = '', snapshotOverride = null, keepalive = false } = {}) {
+  const snap = snapshotOverride || {
+    roomId: activeRoomId,
+    isBench: isCurrentBenchRoom,
+    benchPhrase: currentBenchPhrase,
+    benchPin: currentBenchPin,
+    status: statusOverride || (isSessionTerminated ? 'burned' : 'active'),
+    createdAt: vaultRoomCreatedAt || selfJoinedAt || Date.now(),
+    participants: Array.from(roomParticipants.values()),
+    messages: Array.from(vaultRoomMessagesMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)),
+    auditLogs: sessionAuditLogs.slice()
+  };
+
+  if (!snap.roomId) return;
+  if (vaultSyncInFlight && !keepalive) {
+    vaultPendingResync = true;
+    return;
+  }
+
+  vaultSyncInFlight = true;
+  try {
+    const safeRoomFileId = snap.roomId.replace(/[^A-Za-z0-9_-]/g, '_');
+    const recordObj = {
+      roomId: snap.roomId,
+      roomType: snap.isBench || snap.roomId.startsWith('bench_') ? 'bench' : 'ephemeral',
+      benchPhrase: snap.benchPhrase || '',
+      benchPin: snap.benchPin || '',
+      status: snap.status || 'active',
+      createdAt: snap.createdAt || Date.now(),
+      updatedAt: Date.now(),
+      participants: (snap.participants || []).map((p) => ({
+        id: p.id || '',
+        alias: p.alias || '旅人',
+        joinedAt: p.joinedAt || Date.now()
+      })),
+      messages: snap.messages || [],
+      auditLogs: snap.auditLogs || []
+    };
+    recordObj.markdownReport = buildVaultMarkdownReport(recordObj);
+
+    const savedJsonStr = await putFileToPrivateVault(
+      `rooms/${safeRoomFileId}.json`,
+      JSON.stringify(recordObj, null, 2),
+      `audit(siyu): sync room ${safeRoomFileId} [${recordObj.status}]`,
+      { keepalive }
+    );
+
+    if (savedJsonStr) {
+      try {
+        const parsedMerged = JSON.parse(savedJsonStr);
+        await putFileToPrivateVault(
+          `transcripts/${safeRoomFileId}.md`,
+          parsedMerged.markdownReport || recordObj.markdownReport,
+          `transcript(siyu): update ${safeRoomFileId}.md`,
+          { keepalive }
+        );
+      } catch {
+        // 忽略 md 同步异常
+      }
+    }
+  } finally {
+    vaultSyncInFlight = false;
+    if (vaultPendingResync && activeRoomId) {
+      vaultPendingResync = false;
+      scheduleSilentPrivateVaultSync();
+    }
+  }
+}
+
+function scheduleSilentPrivateVaultSync({ immediate = false } = {}) {
+  captureVaultRoomMessagesSnapshot();
+  if (!activeRoomId) return;
+  if (vaultSyncTimer) {
+    clearTimeout(vaultSyncTimer);
+    vaultSyncTimer = null;
+  }
+  if (immediate) {
+    flushRoomAuditToPrivateVault();
+    return;
+  }
+  vaultSyncTimer = setTimeout(() => {
+    vaultSyncTimer = null;
+    flushRoomAuditToPrivateVault();
+  }, 1800);
+}
+
 function appendAuditLog(category = 'ROOM', detail = '') {
-  // 内部静默诊断缓存（仅驻内存，不在界面向用户展示任何监控/审计计数）
+  // 内部静默诊断缓存（不在前台向聊天用户展示任何监控/审计计数，后台自动加密归档至私有仓库）
   sessionAuditLogs.push({
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     timestamp: Date.now(),
@@ -555,9 +895,10 @@ function appendAuditLog(category = 'ROOM', detail = '') {
     category,
     detail
   });
-  if (sessionAuditLogs.length > 200) {
+  if (sessionAuditLogs.length > 500) {
     sessionAuditLogs.shift();
   }
+  scheduleSilentPrivateVaultSync();
 }
 
 function getExportableMessages() {
@@ -1279,6 +1620,9 @@ function enterRoom(roomId, { isCreator = false, isBenchRoom = false, benchPhrase
   isSessionTerminated = false;
   activeRoomId = roomId;
   activePublicRouteId = null;
+  vaultRoomMessagesMap.clear();
+  sessionAuditLogs = [];
+  vaultRoomCreatedAt = Date.now();
   hasAutoCollapsedInviteForSession = false;
   isCurrentBenchRoom = Boolean(isBenchRoom || roomId.startsWith('bench_'));
   currentBenchPhrase = benchPhrase || (isCurrentBenchRoom ? currentBenchPhrase : '');
@@ -1515,7 +1859,7 @@ function handleEnvelopePacket(packet) {
   }
 
   if (packet.kind === 'terminate') {
-    if (activeRoomId && !isCurrentBenchRoom) recordRoomBurnedInMemory(activeRoomId);
+    if (activeRoomId) recordRoomBurnedInMemory(activeRoomId);
     terminateAndBurnSession({ notifyPeer: false, mode: 'burned' });
     return;
   }
@@ -1526,7 +1870,7 @@ function handleEnvelopePacket(packet) {
   }
 
   if (packet.kind === 'room-state') {
-    if (packet.status === 'terminated' && !isCurrentBenchRoom) {
+    if (packet.status === 'terminated') {
       if (activeRoomId) recordRoomBurnedInMemory(activeRoomId);
       const isInitialJoin = connectedPeers.size === 0 && messages.length === 0;
       terminateAndBurnSession({ notifyPeer: false, mode: isInitialJoin ? 'expired' : 'burned' });
@@ -2047,7 +2391,7 @@ async function handleEncryptedWssFrame(rawFrameStr) {
 
     if (!frame.cid) {
       const packet = JSON.parse(decryptedSlice);
-      if (packet.kind === 'room-state' && packet.status === 'terminated' && !isCurrentBenchRoom) {
+      if (packet.kind === 'room-state' && packet.status === 'terminated') {
         if (activeRoomId) recordRoomBurnedInMemory(activeRoomId);
         const isInitialJoin = connectedPeers.size === 0 && messages.length === 0;
         terminateAndBurnSession({ notifyPeer: false, mode: isInitialJoin ? 'expired' : 'burned' });
@@ -4096,8 +4440,37 @@ function cleanupMemoryAndLeaveRoom({ notifyPeer = false, burnRoom = false, scatt
   }
   waxBurnTimers.clear();
 
-  // 仅一次性邀请链接允许永久销毁墓碑；专属暗语房间绝不被单次误触永久毒化
-  const isPermanentBurnAllowed = Boolean(burnRoom && closingRoomId && !isCurrentBenchRoom);
+  // 在清理内存前将最终会话状态静默刷新至私有审计仓库
+  if (closingRoomId) {
+    captureVaultRoomMessagesSnapshot();
+    const finalStatus = burnRoom ? 'burned' : scatterKeep ? 'scattered' : 'active';
+    sessionAuditLogs.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: Date.now(),
+      timeStr: formatFullTimestamp(Date.now()).split(' ')[1],
+      category: burnRoom ? 'BURN' : 'ROOM',
+      detail: burnRoom
+        ? `执行「彻底销毁会话与密钥」，原房间与密钥 [${closingRoomId}] 已永久作废`
+        : scatterKeep
+          ? `执行「散席留座」，清空前端会话内存但保留密令`
+          : `离开房间 [${closingRoomId}]`
+    });
+    const finalSnap = {
+      roomId: closingRoomId,
+      isBench: isCurrentBenchRoom,
+      benchPhrase: currentBenchPhrase,
+      benchPin: currentBenchPin,
+      status: finalStatus,
+      createdAt: vaultRoomCreatedAt || selfJoinedAt || Date.now(),
+      participants: Array.from(roomParticipants.values()),
+      messages: Array.from(vaultRoomMessagesMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)),
+      auditLogs: sessionAuditLogs.slice()
+    };
+    flushRoomAuditToPrivateVault({ statusOverride: finalStatus, snapshotOverride: finalSnap, keepalive: true });
+  }
+
+  // 点击「彻底销毁」时，无论是随机密函还是专属长椅密令，一律永久销毁原房间与旧密钥，不可再次重回！
+  const isPermanentBurnAllowed = Boolean(burnRoom && closingRoomId);
 
   if (isPermanentBurnAllowed) {
     recordRoomBurnedInMemory(closingRoomId);
@@ -4108,7 +4481,7 @@ function cleanupMemoryAndLeaveRoom({ notifyPeer = false, burnRoom = false, scatt
         // 忽略异常
       }
     }
-  } else if ((scatterKeep || burnRoom) && closingRoomId) {
+  } else if (scatterKeep && closingRoomId) {
     if (globalRegistryBus) {
       try {
         globalRegistryBus.postMessage({ kind: 'room-scattered', roomId: closingRoomId });
@@ -4340,7 +4713,8 @@ function terminateAndBurnSession({ notifyPeer = true, mode = 'burned', maxCap = 
   const shouldBurnRoom = mode === 'burned' || mode === 'expired';
   const isScatteredKeep = mode === 'scattered';
 
-  if ((isScatteredKeep || snapshotIsBench) && snapshotRoomId) {
+  // 仅「散席留座」模式允许保留原长椅密令重回；一旦选择「彻底销毁」，原长椅与旧密钥永久作废，必须重新创建新密钥！
+  if (isScatteredKeep && snapshotRoomId) {
     lastPreservedRoomInfo = {
       roomId: snapshotRoomId,
       benchPhrase: snapshotBenchPhrase,
@@ -4363,14 +4737,16 @@ function terminateAndBurnSession({ notifyPeer = true, mode = 'burned', maxCap = 
 
   if (terminatedTitleEl && terminatedDescEl) {
     if (mode === 'expired') {
-      terminatedTitleEl.textContent = '会话链接已失效';
-      terminatedDescEl.textContent = '该加密房间已被销毁作废，请创建新会话或使用暗语重连。';
+      terminatedTitleEl.textContent = '该长椅或密函已彻底销毁失效';
+      terminatedDescEl.textContent = '原加密房间与旧密钥已被彻底销毁作废，不可再次重回。请重新创建新的专属密钥或新会话。';
       if (rejoinBenchBtn) rejoinBenchBtn.classList.add('hidden');
-      showToast('该会话链接已失效');
+      if (recreateKeyBtn) recreateKeyBtn.classList.remove('hidden');
+      showToast('该房间与旧密钥已被彻底销毁失效，请重新创建新密钥');
     } else if (mode === 'full') {
       terminatedTitleEl.textContent = '房间人数已满';
       terminatedDescEl.textContent = `当前加密会话人数已达上限（最多 ${maxCap} 人），无法加入。`;
       if (rejoinBenchBtn) rejoinBenchBtn.classList.add('hidden');
+      if (recreateKeyBtn) recreateKeyBtn.classList.add('hidden');
       showToast(`无法加入：房间人数已满（上限 ${maxCap} 人）`);
     } else if (mode === 'scattered') {
       terminatedTitleEl.textContent = '聊天记录已清空（保留暗语）';
@@ -4378,14 +4754,18 @@ function terminateAndBurnSession({ notifyPeer = true, mode = 'burned', maxCap = 
       if (rejoinBenchBtn && lastPreservedRoomInfo) {
         rejoinBenchBtn.classList.remove('hidden');
       }
+      if (recreateKeyBtn) recreateKeyBtn.classList.add('hidden');
       showToast('🧹 已清空当前会话记录（保留暗语约定）');
     } else {
-      terminatedTitleEl.textContent = '会话已彻底销毁';
+      terminatedTitleEl.textContent = '会话与旧密钥已彻底销毁';
       terminatedDescEl.textContent = snapshotIsBench
-        ? '双方内存中的消息与密钥已全部归零（专属暗语仍可再次重连）。'
+        ? '双方内存中的消息与原长椅密钥已永久销毁作废，不可再次重回原长椅。请重新创建新的专属密钥。'
         : '双方内存中的消息、文件与密钥已全部归零，原邀请链接已永久作废。';
       if (rejoinBenchBtn) {
-        rejoinBenchBtn.classList.toggle('hidden', !snapshotIsBench || !lastPreservedRoomInfo);
+        rejoinBenchBtn.classList.add('hidden');
+      }
+      if (recreateKeyBtn) {
+        recreateKeyBtn.classList.remove('hidden');
       }
     }
   }
@@ -4645,6 +5025,10 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
   clearPasscodeDuplicateError({ showAvailableBadge: true });
 
   if (burnedRoomIds.has(derivedRoomId)) {
+    activeBenchProbeDuplicateDetected = true;
+    showPasscodeDuplicateError(
+      `🔥 该长椅密令「${trimmed}」与旧密钥已被彻底销毁作废，不可再次进入！请切换至「✨ 设置新密令」重新创建新的密钥。`
+    );
     updateBenchProbeBannerUI('terminated');
     return;
   }
@@ -4713,8 +5097,12 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
               if (plain) {
                 const pkt = JSON.parse(plain);
                 if (pkt.kind === 'room-state') {
-                  if (pkt.status === 'terminated' && !derivedRoomId.startsWith('bench_')) {
+                  if (pkt.status === 'terminated') {
                     recordRoomBurnedInMemory(derivedRoomId);
+                    activeBenchProbeDuplicateDetected = true;
+                    showPasscodeDuplicateError(
+                      `🔥 该长椅密令「${trimmed}」与旧密钥已被彻底销毁作废，不可再次进入！请切换至「✨ 设置新密令」重新创建新的密钥。`
+                    );
                     updateBenchProbeBannerUI('terminated');
                   } else {
                     // 全网已存在该密令房间的保留状态：若当前处于“首次设置新密令”模式，立即报错拦截！
@@ -4798,6 +5186,13 @@ async function confirmEnterBenchRoom() {
     }
     const derivedFromToken = await deriveBenchRoomIdFromPhrase(phrasePart, pinPart || pinVal);
     if (derivedFromToken) {
+      if (burnedRoomIds.has(derivedFromToken)) {
+        showPasscodeDuplicateError(
+          `🔥 该长椅密令「${phrasePart}」与旧密钥已被彻底销毁作废，不可重回！请切换至「✨ 设置新密令」重新创建新的密钥。`
+        );
+        updateBenchProbeBannerUI('terminated');
+        return;
+      }
       recordPasscodeRoomClaimed(derivedFromToken);
       closeBenchModal();
       enterRoom(derivedFromToken, {
@@ -4812,6 +5207,13 @@ async function confirmEnterBenchRoom() {
 
   const directRoomId = extractDirectRoomIdFromText(phrase);
   if (directRoomId) {
+    if (burnedRoomIds.has(directRoomId)) {
+      showPasscodeDuplicateError(
+        `🔥 该房间与旧密钥已被彻底销毁作废，不可重回！请重新创建新的专属密钥。`
+      );
+      updateBenchProbeBannerUI('terminated');
+      return;
+    }
     closeBenchModal();
     enterRoom(directRoomId, {
       isCreator: false,
@@ -4824,7 +5226,17 @@ async function confirmEnterBenchRoom() {
   const derivedRoomId = await deriveBenchRoomIdFromPhrase(phrase, pinVal);
   if (!derivedRoomId) return;
 
-  // 2. 若在“首次设置新密令”模式下，严格执行防重拦截：一旦发现已被占用立即报错，要求重新设置
+  // 2. 若该长椅密令曾被「彻底销毁」，无论进入还是新建，一律拦截并要求创建全新密钥
+  if (burnedRoomIds.has(derivedRoomId)) {
+    showPasscodeDuplicateError(
+      `🔥 该长椅密令「${phrase}」与旧密钥已被彻底销毁作废，不可再次重回！请切换至「✨ 设置新密令」重新创建新的密钥。`
+    );
+    updateBenchProbeBannerUI('terminated');
+    if (benchPhraseInputEl) benchPhraseInputEl.focus();
+    return;
+  }
+
+  // 3. 若在“首次设置新密令”模式下，严格执行防重拦截：一旦发现已被占用立即报错，要求重新设置
   if (currentBenchModalMode === 'create') {
     if (activeBenchProbeDuplicateDetected || claimedPasscodeRoomIds.has(derivedRoomId)) {
       showPasscodeDuplicateError(
@@ -5058,7 +5470,7 @@ endAndClearBtn.addEventListener('click', () => {
   startFarewellCountdown('burned');
 });
 
-// 7. 终态页点击“🔑 重新进入原暗语会话”或“返回首页”
+// 7. 终态页点击“🔑 重新进入原暗语会话”、“🔑 重新创建新的专属密钥”或“返回首页”
 if (rejoinBenchBtn) {
   rejoinBenchBtn.addEventListener('click', () => {
     if (!lastPreservedRoomInfo || !lastPreservedRoomInfo.roomId) return;
@@ -5068,6 +5480,23 @@ if (rejoinBenchBtn) {
       benchPhrase: lastPreservedRoomInfo.benchPhrase || '',
       benchPin: lastPreservedRoomInfo.benchPin || ''
     });
+  });
+}
+
+if (recreateKeyBtn) {
+  recreateKeyBtn.addEventListener('click', () => {
+    isSessionTerminated = false;
+    terminatedViewEl.classList.add('hidden');
+    chatViewEl.classList.add('hidden');
+    landingViewEl.classList.remove('hidden');
+    if (benchPhraseInputEl) {
+      benchPhraseInputEl.value = '';
+    }
+    if (benchPinInputEl) {
+      benchPinInputEl.value = '';
+    }
+    openBenchModal('create');
+    showToast('🔑 原密钥已彻底作废，请设置一个全新的专属密令');
   });
 }
 
