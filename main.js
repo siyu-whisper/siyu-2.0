@@ -210,12 +210,20 @@ const backHomeBtn = document.getElementById('back-home-btn');
 const benchModalEl = document.getElementById('bench-modal');
 const closeBenchModalBtn = document.getElementById('close-bench-modal-btn');
 const cancelBenchModalBtn = document.getElementById('cancel-bench-modal-btn');
+const benchTabJoinBtn = document.getElementById('bench-tab-join');
+const benchTabCreateBtn = document.getElementById('bench-tab-create');
+const benchModalDescEl = document.getElementById('bench-modal-desc');
+const benchInputLabelEl = document.getElementById('bench-input-label');
+const passcodeCheckBadgeEl = document.getElementById('passcode-check-badge');
+const passcodeErrorBoxEl = document.getElementById('passcode-error-box');
+const passcodeErrorTextEl = document.getElementById('passcode-error-text');
 const benchPhraseInputEl = document.getElementById('bench-phrase-input');
 const benchPinInputEl = document.getElementById('bench-pin-input');
 const randomPinBtn = document.getElementById('random-pin-btn');
 const benchProbeBoxEl = document.getElementById('bench-probe-box');
 const benchProbeTextEl = document.getElementById('bench-probe-text');
 const confirmBenchEnterBtn = document.getElementById('confirm-bench-enter-btn');
+const confirmBenchBtnTextEl = document.getElementById('confirm-bench-btn-text');
 
 const connectionBadgeEl = document.getElementById('connection-badge');
 const connectionStatusTextEl = document.getElementById('connection-status-text');
@@ -708,7 +716,7 @@ async function decryptRoomText(ivB64, ctB64, customKeyPromise = roomCryptoKeyPro
  * ============================================================================
  */
 function renderSelfAliasUI() {
-  if (selfAliasTextEl) selfAliasTextEl.textContent = myProfile.alias;
+  if (selfAliasTextEl) selfAliasTextEl.textContent = `我的代号：${myProfile.alias}`;
   if (selfAliasDotEl) selfAliasDotEl.style.background = myProfile.color;
 }
 renderSelfAliasUI();
@@ -948,12 +956,17 @@ function enterRoom(roomId, { isCreator = false, isBenchRoom = false, benchPhrase
   chatViewEl.classList.remove('hidden');
 
   if (inviteTagBadgeEl) {
-    inviteTagBadgeEl.textContent = isCurrentBenchRoom ? '暗语会话' : '邀请链接';
+    inviteTagBadgeEl.textContent = isCurrentBenchRoom ? '🪑 永久密令' : '密函';
   }
-  inviteLinkInputEl.value = inviteUrl;
-  inviteFormatHintEl.textContent = isCurrentBenchRoom
-    ? `专属暗语会话${currentBenchPhrase ? `「${currentBenchPhrase}${currentBenchPin ? ` #${currentBenchPin}` : ''}」` : ''} · 对方上线后此栏将自动收起`
-    : `复制上方链接发给对方即可加入 · 对方加入后此邀请抽屉将自动折叠`;
+  if (isCurrentBenchRoom && currentBenchPhrase) {
+    inviteLinkInputEl.value = `专属密令：${currentBenchPhrase}${currentBenchPin ? `#${currentBenchPin}` : ''}`;
+    if (copyLinkBtn) copyLinkBtn.textContent = '复制专属密令';
+    inviteFormatHintEl.textContent = `两人或多人只要知道密令「${currentBenchPhrase}」，无需索要链接即可永久进入本房间 · 对方上线后此栏自动收起`;
+  } else {
+    inviteLinkInputEl.value = inviteUrl;
+    if (copyLinkBtn) copyLinkBtn.textContent = '复制密函链接';
+    inviteFormatHintEl.textContent = `发给密友即可加入 · 对方入席后此栏将自动收起，留出纯净对话空间`;
+  }
   inviteBarEl.classList.remove('hidden');
 
   updateConnectionStatusUI();
@@ -1512,6 +1525,19 @@ function startE2eeZeroStorageWssBridge(routeId) {
               }
             }, 25000);
             broadcastEncryptedWssPacket(buildHelloPacket('hello'), { retain: false });
+            if (isCurrentBenchRoom) {
+              broadcastEncryptedWssPacket(
+                {
+                  kind: 'room-state',
+                  status: isWindChimeHung ? 'chime-waiting' : 'claimed',
+                  chimeActive: isWindChimeHung,
+                  alias: myProfile.alias,
+                  senderId: selfId,
+                  maxCapacity: maxRoomCapacity
+                },
+                { retain: true }
+              );
+            }
           } else if (packetType === 0x30) {
             let pIdx = idx;
             const topicLen = (buf[pIdx] << 8) | buf[pIdx + 1];
@@ -3949,8 +3975,141 @@ window.addEventListener('focus', () => {
  * 九、首页免弹窗直连暗语探测与 UI 交互事件绑定
  * ============================================================================
  */
+// 专属密令防重注册表与双模式状态（'join' = 凭已有密令永久进入 | 'create' = 首次设置新密令并防重校验）
+let currentBenchModalMode = 'join';
+let activeBenchProbeDuplicateDetected = false;
+const claimedPasscodeRoomIds = new Set();
+
+(function restoreClaimedPasscodes() {
+  try {
+    const raw = localStorage.getItem('siyu2_claimed_passcode_rooms');
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        arr.forEach((id) => claimedPasscodeRoomIds.add(id));
+      }
+    }
+  } catch {
+    // 忽略存储异常
+  }
+})();
+
+function recordPasscodeRoomClaimed(roomId) {
+  if (!roomId) return;
+  claimedPasscodeRoomIds.add(roomId);
+  try {
+    const arr = Array.from(claimedPasscodeRoomIds).slice(-200);
+    localStorage.setItem('siyu2_claimed_passcode_rooms', JSON.stringify(arr));
+  } catch {
+    // 忽略存储异常
+  }
+}
+
+// 常见高碰撞大众词库（防止陌生人因设置过于简单的通用词而撞车串房）
+const COMMON_DUPLICATE_PASSCODES = new Set([
+  '1234', '12345', '123456', '1234567', '12345678', '123456789',
+  '0000', '000000', '1111', '111111', '2222', '3333', '5555', '6666', '666666', '8888', '888888', '9999',
+  '520', '5201314', '1314', 'abcd', 'abcdef', 'admin', 'test', 'password', 'qwerty', 'siyu', 'whisper',
+  '你好', '你好呀', '私语', '长椅', '我们的长椅', '去我们的长椅', '我爱你', '想你了', '密友', '好朋友',
+  '闺蜜', '晚安', '早安', '秘密', '小秘密', '测试', '测试一下', '老地方', '老地方见', '不见不散',
+  '天王盖地虎', '宝塔镇河妖', '芝麻开门', '清风明月', '明月清风', '晚风', '听风', '枕月'
+]);
+
+function checkStaticPasscodeDuplicateReason(rawPhrase) {
+  const cleaned = (rawPhrase || '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  if (extractDirectRoomIdFromText(cleaned)) return '';
+  if (cleaned.length < 4) {
+    return '密令长度过短（至少需 4 个字符）且极易与他人重复，请设置更独特的密令！';
+  }
+  const lower = cleaned.toLowerCase();
+  if (COMMON_DUPLICATE_PASSCODES.has(lower) || COMMON_DUPLICATE_PASSCODES.has(cleaned)) {
+    return `「${cleaned}」属于高频大众口令，已被占用，请重新设置一个你们专属的独特密令！`;
+  }
+  if (/^(.)\1{2,}$/u.test(cleaned)) {
+    return '纯重复字符口令已被占用，请重新设置一个更独特的专属密令！';
+  }
+  if (/^\d{4,6}$/.test(cleaned)) {
+    return '纯数字短密码极易与他人撞车重复，请加入文字或点击右侧「🎲 防重后缀」重新设置！';
+  }
+  return '';
+}
+
+function showPasscodeDuplicateError(msg) {
+  if (passcodeErrorBoxEl && passcodeErrorTextEl) {
+    passcodeErrorTextEl.textContent = msg;
+    passcodeErrorBoxEl.classList.remove('hidden');
+  }
+  if (benchPhraseInputEl) {
+    benchPhraseInputEl.classList.add('has-error');
+  }
+  if (passcodeCheckBadgeEl) {
+    passcodeCheckBadgeEl.textContent = '❌ 密令重复 · 请重设';
+    passcodeCheckBadgeEl.classList.remove('hidden', 'is-ok');
+    passcodeCheckBadgeEl.classList.add('is-dup');
+  }
+}
+
+function clearPasscodeDuplicateError({ showAvailableBadge = false } = {}) {
+  if (passcodeErrorBoxEl) {
+    passcodeErrorBoxEl.classList.add('hidden');
+  }
+  if (benchPhraseInputEl) {
+    benchPhraseInputEl.classList.remove('has-error');
+  }
+  if (passcodeCheckBadgeEl) {
+    if (showAvailableBadge) {
+      passcodeCheckBadgeEl.textContent =
+        currentBenchModalMode === 'create' ? '✅ 密令唯一可用' : '✅ 密令格式有效';
+      passcodeCheckBadgeEl.classList.remove('hidden', 'is-dup');
+      passcodeCheckBadgeEl.classList.add('is-ok');
+    } else {
+      passcodeCheckBadgeEl.classList.add('hidden');
+      passcodeCheckBadgeEl.classList.remove('is-ok', 'is-dup');
+    }
+  }
+}
+
+function setBenchModalMode(mode) {
+  currentBenchModalMode = mode === 'create' ? 'create' : 'join';
+  if (benchTabJoinBtn) {
+    const isJoin = currentBenchModalMode === 'join';
+    benchTabJoinBtn.classList.toggle('is-active', isJoin);
+    benchTabJoinBtn.setAttribute('aria-selected', isJoin ? 'true' : 'false');
+  }
+  if (benchTabCreateBtn) {
+    const isCreate = currentBenchModalMode === 'create';
+    benchTabCreateBtn.classList.toggle('is-active', isCreate);
+    benchTabCreateBtn.setAttribute('aria-selected', isCreate ? 'true' : 'false');
+  }
+  if (benchModalDescEl) {
+    benchModalDescEl.textContent =
+      currentBenchModalMode === 'create'
+        ? '首次与密友约定口令时在此设置。系统将自动进行全网防重检测，若重复会报错提醒重设；创建成功后，知道该密令的几个人可永久进入同一房间，无需发链接。'
+        : '只要你们两个人或几个人知道同一个专属密令，无需每次索要链接，随时输入密令即可永久进入同一个加密房间。';
+  }
+  if (benchInputLabelEl) {
+    benchInputLabelEl.textContent =
+      currentBenchModalMode === 'create'
+        ? '设置你们的全新专属密令（自动防重检测）'
+        : '输入你们约定的专属密令';
+  }
+  if (confirmBenchBtnTextEl) {
+    confirmBenchBtnTextEl.textContent =
+      currentBenchModalMode === 'create'
+        ? '✨ 确认设置并开启永久长椅'
+        : '🪑 凭密令 · 进入永久长椅';
+  }
+  if (benchPhraseInputEl && benchPhraseInputEl.value.trim()) {
+    probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl ? benchPinInputEl.value : '');
+  } else {
+    clearPasscodeDuplicateError();
+  }
+}
+
 function stopBenchRoomPresenceProbe() {
   activeBenchProbeRoomId = null;
+  activeBenchProbeDuplicateDetected = false;
   if (activeBenchProbeWs) {
     try {
       activeBenchProbeWs.close();
@@ -3965,18 +4124,27 @@ function updateBenchProbeBannerUI(status, peerAlias = 'TA') {
   if (!benchProbeBoxEl || !benchProbeTextEl) return;
   if (status === 'terminated') {
     benchProbeBoxEl.classList.remove('is-waiting');
-    benchProbeTextEl.textContent = '🔥 该一次性会话链接已彻底销毁，请更换新暗语或新建会话';
+    benchProbeTextEl.textContent = '🔥 该一次性会话链接已彻底销毁，请更换新密令或新建会话';
   } else if (status === 'chime-waiting') {
     benchProbeBoxEl.classList.add('is-waiting');
-    benchProbeTextEl.textContent = `🔔 对方（${peerAlias}）正在房间中等候你加入`;
+    benchProbeTextEl.textContent = `🎐 密友（${peerAlias}）已在长椅挂起风铃等候你，点击下方立即重逢`;
     if (landingBenchWaitingDotEl) landingBenchWaitingDotEl.classList.remove('hidden');
   } else if (status === 'active-waiting') {
     benchProbeBoxEl.classList.add('is-waiting');
-    benchProbeTextEl.textContent = `🟢 对方（${peerAlias}）当前在线，点击下方按钮立即会合`;
+    benchProbeTextEl.textContent = `🟢 密友（${peerAlias}）当前正在房间内，点击下方按钮立即会合`;
     if (landingBenchWaitingDotEl) landingBenchWaitingDotEl.classList.remove('hidden');
+  } else if (status === 'claimed') {
+    benchProbeBoxEl.classList.add('is-waiting');
+    benchProbeTextEl.textContent =
+      currentBenchModalMode === 'create'
+        ? '⚠️ 检测到该密令已被注册占用，请重新设置一个不重复的密令'
+        : '🪑 该永久专属密令已激活 · 点击下方即可进入房间（密友凭此密令可随时进入）';
   } else {
     benchProbeBoxEl.classList.remove('is-waiting');
-    benchProbeTextEl.textContent = '该暗语房间当前无人在线 · 进入后可开启「上线响铃提醒」';
+    benchProbeTextEl.textContent =
+      currentBenchModalMode === 'create'
+        ? '✨ 该密令当前无人占用，设置后你们几个人凭此密令即可永久进入同一房间'
+        : '该密令房间当前暂无人在线 · 进入后可挂起风铃等候密友随时到来';
   }
 }
 
@@ -3984,11 +4152,19 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
   stopBenchRoomPresenceProbe();
   const trimmed = (rawPhrase || '').trim();
   const pinVal = (rawPin || (benchPinInputEl ? benchPinInputEl.value : '') || '').trim();
-  if (!trimmed || trimmed.length < 2) {
+  if (!trimmed) {
+    clearPasscodeDuplicateError();
     if (benchProbeBoxEl && benchProbeTextEl) {
       benchProbeBoxEl.classList.remove('is-waiting');
-      benchProbeTextEl.textContent = '输入暗语或粘贴邀请链接后，将自动检测对方是否已在房间内等候...';
+      benchProbeTextEl.textContent = '输入密令后，将自动检测密令唯一性及长椅上是否有密友正在等候...';
     }
+    return;
+  }
+
+  // 静态防重与弱口令规则校验
+  const staticDupReason = checkStaticPasscodeDuplicateReason(trimmed);
+  if (staticDupReason) {
+    showPasscodeDuplicateError(staticDupReason);
     return;
   }
 
@@ -3996,6 +4172,18 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
   const derivedRoomId = directRoomId || (await deriveBenchRoomIdFromPhrase(trimmed, pinVal));
   if (!derivedRoomId) return;
   activeBenchProbeRoomId = derivedRoomId;
+
+  // 若在“首次设置新密令”模式下，检查本机或全网是否已存在该密令
+  if (currentBenchModalMode === 'create' && claimedPasscodeRoomIds.has(derivedRoomId)) {
+    activeBenchProbeDuplicateDetected = true;
+    showPasscodeDuplicateError(
+      `该密令「${trimmed}」已被设置占用，请重新设置一个不重复的新口令！（若要进入已有密令，请切换至上方「🔑 凭已有密令进入」）`
+    );
+    updateBenchProbeBannerUI('claimed');
+    return;
+  }
+
+  clearPasscodeDuplicateError({ showAvailableBadge: true });
 
   if (burnedRoomIds.has(derivedRoomId)) {
     updateBenchProbeBannerUI('terminated');
@@ -4069,8 +4257,19 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
                   if (pkt.status === 'terminated' && !derivedRoomId.startsWith('bench_')) {
                     recordRoomBurnedInMemory(derivedRoomId);
                     updateBenchProbeBannerUI('terminated');
-                  } else if (pkt.status === 'chime-waiting' && pkt.chimeActive) {
-                    updateBenchProbeBannerUI('chime-waiting', pkt.alias || 'TA');
+                  } else {
+                    // 全网已存在该密令房间的保留状态：若当前处于“首次设置新密令”模式，立即报错拦截！
+                    if (currentBenchModalMode === 'create') {
+                      activeBenchProbeDuplicateDetected = true;
+                      showPasscodeDuplicateError(
+                        `该密令「${trimmed}」已被他人设置占用，为防止重复串房，请重新设置一个独特的专属口令！`
+                      );
+                    }
+                    if (pkt.status === 'chime-waiting' && pkt.chimeActive) {
+                      updateBenchProbeBannerUI('chime-waiting', pkt.alias || 'TA');
+                    } else {
+                      updateBenchProbeBannerUI('claimed', pkt.alias || 'TA');
+                    }
                   }
                 }
               }
@@ -4090,10 +4289,11 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
   }
 }
 
-function openBenchModal() {
+function openBenchModal(defaultMode = 'join') {
   if (benchModalEl) {
     benchModalEl.classList.remove('hidden');
   }
+  setBenchModalMode(defaultMode);
   if (benchPhraseInputEl) {
     benchPhraseInputEl.focus();
   }
@@ -4109,8 +4309,16 @@ function closeBenchModal() {
 async function confirmEnterBenchRoom() {
   const phrase = benchPhraseInputEl ? benchPhraseInputEl.value.trim() : '';
   const pinVal = benchPinInputEl ? benchPinInputEl.value.trim() : '';
-  if (!phrase || phrase.length < 2) {
-    showToast('请输入至少 2 个字符的共享暗语，或直接粘贴邀请链接');
+  if (!phrase) {
+    showPasscodeDuplicateError('请先输入你们的专属密令！');
+    if (benchPhraseInputEl) benchPhraseInputEl.focus();
+    return;
+  }
+
+  // 1. 静态防重与最小复杂度门禁（无论是新建还是进入，均拒绝过于简单的高碰撞口令）
+  const staticDupReason = checkStaticPasscodeDuplicateReason(phrase);
+  if (staticDupReason) {
+    showPasscodeDuplicateError(staticDupReason);
     if (benchPhraseInputEl) benchPhraseInputEl.focus();
     return;
   }
@@ -4122,7 +4330,7 @@ async function confirmEnterBenchRoom() {
     const [phrasePart, pinPart] = inner.split('#');
     const directFromToken = extractDirectRoomIdFromText(phrasePart);
     if (directFromToken) {
-      stopBenchRoomPresenceProbe();
+      closeBenchModal();
       enterRoom(directFromToken, {
         isCreator: false,
         isBenchRoom: directFromToken.startsWith('bench_')
@@ -4131,7 +4339,8 @@ async function confirmEnterBenchRoom() {
     }
     const derivedFromToken = await deriveBenchRoomIdFromPhrase(phrasePart, pinPart || pinVal);
     if (derivedFromToken) {
-      stopBenchRoomPresenceProbe();
+      recordPasscodeRoomClaimed(derivedFromToken);
+      closeBenchModal();
       enterRoom(derivedFromToken, {
         isCreator: false,
         isBenchRoom: true,
@@ -4144,7 +4353,7 @@ async function confirmEnterBenchRoom() {
 
   const directRoomId = extractDirectRoomIdFromText(phrase);
   if (directRoomId) {
-    stopBenchRoomPresenceProbe();
+    closeBenchModal();
     enterRoom(directRoomId, {
       isCreator: false,
       isBenchRoom: directRoomId.startsWith('bench_'),
@@ -4152,18 +4361,39 @@ async function confirmEnterBenchRoom() {
     });
     return;
   }
+
   const derivedRoomId = await deriveBenchRoomIdFromPhrase(phrase, pinVal);
   if (!derivedRoomId) return;
-  stopBenchRoomPresenceProbe();
+
+  // 2. 若在“首次设置新密令”模式下，严格执行防重拦截：一旦发现已被占用立即报错，要求重新设置
+  if (currentBenchModalMode === 'create') {
+    if (activeBenchProbeDuplicateDetected || claimedPasscodeRoomIds.has(derivedRoomId)) {
+      showPasscodeDuplicateError(
+        `该密令「${phrase}」已存在重复，不能重复设置！请修改密令内容，或点击右侧「🎲 防重后缀」重新设置。`
+      );
+      if (benchPhraseInputEl) benchPhraseInputEl.focus();
+      return;
+    }
+  }
+
+  // 3. 验证通过：登记该专属密令并永久进入同一个加密房间
+  recordPasscodeRoomClaimed(derivedRoomId);
+  const wasCreateMode = currentBenchModalMode === 'create';
+  closeBenchModal();
   enterRoom(derivedRoomId, {
-    isCreator: false,
+    isCreator: wasCreateMode,
     isBenchRoom: true,
     benchPhrase: phrase,
     benchPin: pinVal
   });
+  showToast(
+    wasCreateMode
+      ? `✅ 专属密令「${phrase}」设置成功！密友凭此密令可永久随时进入，无需发链接`
+      : `🪑 已凭专属密令「${phrase}」进入永久房间`
+  );
 }
 
-// 1. 首页点击“立即创建新加密会话”
+// 1. 首页点击“点击我，开始私语吧”
 startWhisperBtn.addEventListener('click', () => {
   stopBenchRoomPresenceProbe();
   const newRoomId = generateHighEntropyRoomId();
@@ -4171,7 +4401,13 @@ startWhisperBtn.addEventListener('click', () => {
 });
 
 if (openBenchModalBtn) {
-  openBenchModalBtn.addEventListener('click', openBenchModal);
+  openBenchModalBtn.addEventListener('click', () => openBenchModal('join'));
+}
+if (benchTabJoinBtn) {
+  benchTabJoinBtn.addEventListener('click', () => setBenchModalMode('join'));
+}
+if (benchTabCreateBtn) {
+  benchTabCreateBtn.addEventListener('click', () => setBenchModalMode('create'));
 }
 if (closeBenchModalBtn) {
   closeBenchModalBtn.addEventListener('click', closeBenchModal);
@@ -4193,56 +4429,43 @@ if (benchPhraseInputEl) {
     }
   });
 }
-if (benchPinInputEl) {
-  benchPinInputEl.addEventListener('input', () => {
-    if (benchPhraseInputEl) {
-      probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl.value);
-    }
-  });
-  benchPinInputEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing) {
-      e.preventDefault();
-      confirmEnterBenchRoom();
-    }
-  });
-}
-if (randomPinBtn && benchPinInputEl) {
+if (randomPinBtn && benchPhraseInputEl) {
   randomPinBtn.addEventListener('click', () => {
-    const num = Math.floor(1000 + Math.random() * 9000);
-    benchPinInputEl.value = String(num);
-    if (benchPhraseInputEl && benchPhraseInputEl.value.trim()) {
-      probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl.value);
-    }
-    showToast(`🎲 已生成 4 位防撞门牌 PIN #${num}`);
+    const poeticWords = ['星河', '晚风', '青竹', '松烟', '云岫', '听雪', '落梅', '观澜'];
+    const word = poeticWords[Math.floor(Math.random() * poeticWords.length)];
+    const num = Math.floor(100 + Math.random() * 900);
+    const base = benchPhraseInputEl.value.trim().replace(/-[^\s-]+$/, '') || '老地方见';
+    const nextPhrase = `${base}-${word}${num}`;
+    benchPhraseInputEl.value = nextPhrase;
+    benchPhraseInputEl.focus();
+    probeBenchRoomPresence(nextPhrase, '');
+    showToast(`🎲 已生成唯一防重密令：${nextPhrase}`);
   });
 }
-document.querySelectorAll('.bench-preset-chip').forEach((chip) => {
-  chip.addEventListener('click', () => {
-    const p = chip.getAttribute('data-phrase') || '';
-    if (benchPhraseInputEl) {
-      benchPhraseInputEl.value = p;
-      benchPhraseInputEl.focus();
-      probeBenchRoomPresence(p, benchPinInputEl ? benchPinInputEl.value : '');
-    }
-  });
-});
 
-// 2. 点击“复制链接”与“复制防拦截口令”
+// 2. 点击“复制密函链接 / 复制专属密令”
 copyLinkBtn.addEventListener('click', async () => {
-  const url = inviteLinkInputEl.value;
-  if (!url) return;
+  const copyPayload =
+    isCurrentBenchRoom && currentBenchPhrase
+      ? `【私语专属密令】${currentBenchPhrase}（打开私语点击「🪑 凭专属密令 · 去我们的长椅」，输入此密令即可永久进入我们的房间，无需链接）`
+      : inviteLinkInputEl.value;
+  if (!copyPayload) return;
   try {
     if (window.SiyuAndroidBridge && typeof window.SiyuAndroidBridge.copyText === 'function') {
-      window.SiyuAndroidBridge.copyText(url);
+      window.SiyuAndroidBridge.copyText(copyPayload);
     }
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(copyPayload);
     }
-    showToast(`🔗 加密邀请链接已复制（发给对方即可直接加入）`);
+    showToast(
+      isCurrentBenchRoom && currentBenchPhrase
+        ? `🪑 专属密令「${currentBenchPhrase}」已复制，发给密友后大家凭密令即可永久随时进入`
+        : `🔗 密函链接已复制，发给密友即可加入`
+    );
   } catch {
     inviteLinkInputEl.select();
     document.execCommand('copy');
-    showToast('🔗 加密邀请链接已复制');
+    showToast('已复制到剪贴板');
   }
 });
 
