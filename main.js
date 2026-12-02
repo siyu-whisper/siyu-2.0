@@ -510,23 +510,34 @@ const poeticInviteTokenTextEl = document.getElementById('poetic-invite-token-tex
 const downloadPosterBtn = document.getElementById('download-poster-btn');
 const downloadTicketBtn = document.getElementById('download-souvenir-btn');
 
-// 审计 Logs & Markdown (.md) 聊天记录弹窗元素
+// 聊天记录选择与导出 (.md) 弹窗元素 + 阅后即焚弹出菜单 + 防窥密码锁元素
 const auditMdModalEl = document.getElementById('audit-md-modal');
 const closeAuditMdBtn = document.getElementById('close-audit-md-btn');
-const tabMdRecordBtn = document.getElementById('tab-md-record-btn');
-const tabAuditLogsBtn = document.getElementById('tab-audit-logs-btn');
-const panelMdRecordEl = document.getElementById('panel-md-record');
-const panelAuditLogsEl = document.getElementById('panel-audit-logs');
+const selectAllMsgsBtn = document.getElementById('select-all-msgs-btn');
+const invertSelectMsgsBtn = document.getElementById('invert-select-msgs-btn');
+const selectedMsgsCountEl = document.getElementById('selected-msgs-count');
+const exportMsgChecklistEl = document.getElementById('export-msg-checklist');
 const mdTranscriptTextareaEl = document.getElementById('md-transcript-textarea');
 const copyMdTranscriptBtn = document.getElementById('copy-md-transcript-btn');
 const downloadMdTranscriptBtn = document.getElementById('download-md-transcript-btn');
-const auditLogsListEl = document.getElementById('audit-logs-list');
-const copyAuditLogsBtn = document.getElementById('copy-audit-logs-btn');
-const downloadAuditLogsBtn = document.getElementById('download-audit-logs-btn');
+
+const railBurnWrapEl = document.getElementById('rail-burn-wrap');
+const railBurnPopoverEl = document.getElementById('rail-burn-popover');
+
+const privacyShieldCardEl = document.getElementById('privacy-shield-card');
+const shieldDescEl = document.getElementById('shield-desc');
+const shieldPasswordInputEl = document.getElementById('shield-password-input');
+const toggleShieldPwdVisBtn = document.getElementById('toggle-shield-pwd-vis');
+const shieldErrorTextEl = document.getElementById('shield-error-text');
+const unlockShieldBtnTextEl = document.getElementById('unlock-shield-btn-text');
+
+const selectedExportMsgIds = new Set();
+let hasInitializedExportSelection = false;
+let customSessionLockPassword = '';
 
 /**
  * ============================================================================
- * 实时安全审计 Logs 与 Markdown (.md) 聊天记录实时归档引擎
+ * 聊天记录选择与导出 (.md) 引擎（纯用户侧聊天记录筛选导出，零监控/审计打扰）
  * ============================================================================
  */
 function formatFullTimestamp(ts = Date.now()) {
@@ -536,49 +547,65 @@ function formatFullTimestamp(ts = Date.now()) {
 }
 
 function appendAuditLog(category = 'ROOM', detail = '') {
-  const entry = {
+  // 内部静默诊断缓存（仅驻内存，不在界面向用户展示任何监控/审计计数）
+  sessionAuditLogs.push({
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     timestamp: Date.now(),
     timeStr: formatFullTimestamp(Date.now()).split(' ')[1],
     category,
     detail
-  };
-  sessionAuditLogs.push(entry);
-  if (sessionAuditLogs.length > 300) {
+  });
+  if (sessionAuditLogs.length > 200) {
     sessionAuditLogs.shift();
   }
-  if (railAuditCountEl) {
-    railAuditCountEl.textContent = String(sessionAuditLogs.length);
-  }
-  if (auditMdModalEl && !auditMdModalEl.classList.contains('hidden')) {
-    renderAuditAndMarkdownModalContent();
+}
+
+function getExportableMessages() {
+  return messages.filter((m) => !m.revoked && !m.waxBurned);
+}
+
+function syncExportSelectionDefaults() {
+  const validMsgs = getExportableMessages();
+  if (!hasInitializedExportSelection) {
+    for (const m of validMsgs) {
+      selectedExportMsgIds.add(m.id);
+    }
+    hasInitializedExportSelection = true;
+  } else {
+    // 自动勾选新收发的消息
+    for (const m of validMsgs) {
+      if (! m._seenInExportModal) {
+        selectedExportMsgIds.add(m.id);
+        m._seenInExportModal = true;
+      }
+    }
   }
 }
 
 function generateMarkdownTranscript() {
   const nowStr = formatFullTimestamp(Date.now());
-  const modeLabel = isCurrentBenchRoom
-    ? `专属长椅永久密令 (${currentBenchPhrase || '已加密隐藏'})`
-    : `一次性加密密函房间`;
+  const validMsgs = getExportableMessages();
+  const chosenMsgs = validMsgs.filter((m) => selectedExportMsgIds.has(m.id));
+  const roomTitle = isCurrentBenchRoom && currentBenchPhrase
+    ? `专属长椅 · ${currentBenchPhrase}`
+    : `私语密函对话`;
+
   const lines = [
-    `# 私语 (Siyu) · 端到端加密聊天记录与安全审计归档`,
+    `# 私语 · 聊天记录纪事`,
     ``,
-    `> **生成时间**：\`${nowStr}\``,
-    `> **房间模式**：${modeLabel}`,
-    `> **公开盲化路由摘要**：\`${activePublicRouteId ? `siyu-v3/qichi/${activePublicRouteId}/live` : '未连接'}\``,
-    `> **AES-256-GCM 密钥指纹**：\`${currentKeyFingerprint || '本地内存派生'}\``,
-    `> **我的代号与莫兰迪气泡色**：**${myProfile.alias}**（${myProfile.swatchName || '山矾雾青'}）`,
+    `> **导出时间**：\`${nowStr}\``,
+    `> **对话空间**：${roomTitle}`,
+    `> **我的代号**：**${myProfile.alias}**（${myProfile.swatchName || '山矾雾青'}）`,
+    `> **收录条数**：共 ${chosenMsgs.length} 条私语`,
     ``,
     `---`,
-    ``,
-    `## 一、对话正文记录 (${messages.filter((m) => !m.revoked && !m.waxBurned).length} 条有效私语)`,
     ``
   ];
 
-  if (messages.length === 0) {
-    lines.push(`*（当前会话暂无消息记录）*`, ``);
+  if (chosenMsgs.length === 0) {
+    lines.push(`*（尚未勾选需要导出的私语记录）*`, ``);
   } else {
-    for (const msg of messages) {
+    for (const msg of chosenMsgs) {
       const timeStr = formatFullTimestamp(msg.timestamp || Date.now());
       const senderProfile = getSenderDisplayProfile(
         msg.originSenderId,
@@ -587,35 +614,23 @@ function generateMarkdownTranscript() {
         msg.senderBg
       );
       const palette = resolveParticipantMorandiPalette(msg.originSenderId, senderProfile);
-      const roleTag = msg.direction === 'sent' ? `${senderProfile.alias} (我 · ${palette.swatchName})` : `${senderProfile.alias} (${palette.swatchName})`;
-
-      if (msg.waxBurned) {
-        lines.push(`- \`[${timeStr}]\` **${roleTag}**：🔥 *[该条阅后即焚私语已自动销毁]*`);
-        continue;
-      }
-      if (msg.revoked) {
-        lines.push(`- \`[${timeStr}]\` **${roleTag}**：↩ *[已撤回一条私语]*`);
-        continue;
-      }
-
-      const readStatusStr = msg.direction === 'sent'
-        ? (msg.read ? '✓✓ 已阅' : '✓ 待阅')
-        : '✓ 已收悉';
+      const roleTag = msg.direction === 'sent'
+        ? `${senderProfile.alias}（我 · ${palette.swatchName}）`
+        : `${senderProfile.alias}（${palette.swatchName}）`;
       const editStr = msg.edited ? ' *(已修改)*' : '';
-      const waxStr = msg.waxSeal ? ' *[🧧火漆密信]*' : '';
 
-      lines.push(`### \`${timeStr}\` · **${roleTag}** (${readStatusStr})${editStr}${waxStr}`);
+      lines.push(`### \`${timeStr}\` · **${roleTag}**${editStr}`);
       if (msg.replyTo && (msg.replyTo.author || msg.replyTo.snippet)) {
-        lines.push(`> ↩ 引用 **${msg.replyTo.author || '私语'}**：${msg.replyTo.snippet || ''}`);
+        lines.push(`> ↩ 回复 **${msg.replyTo.author || 'TA'}**：${msg.replyTo.snippet || ''}`);
       }
       if (msg.type === 'image') {
-        lines.push(`- 🖼️ **[加密图片]** ${msg.caption || msg.text || ''}`);
+        lines.push(`- 🖼️ **[图片]** ${msg.caption || msg.text || ''}`);
       } else if (msg.type === 'video') {
-        lines.push(`- 🎬 **[加密视频短片]** ${msg.caption || msg.text || ''}`);
+        lines.push(`- 🎬 **[视频短片]** ${msg.caption || msg.text || ''}`);
       } else if (msg.type === 'voice') {
-        lines.push(`- 🎙️ **[加密语音短讯 · ${msg.duration || 1}秒]**`);
+        lines.push(`- 🎙️ **[语音私语 · ${msg.duration || 1}秒]**`);
       } else if (msg.type === 'file') {
-        lines.push(`- 📎 **[加密文件：${msg.fileName || '附件'} (${formatFileSizeHuman(msg.fileSize || 0)})]** ${msg.caption || msg.text || ''}`);
+        lines.push(`- 📎 **[文件：${msg.fileName || '附件'} (${formatFileSizeHuman(msg.fileSize || 0)})]** ${msg.caption || msg.text || ''}`);
       } else {
         lines.push(`${msg.text || ''}`);
       }
@@ -623,48 +638,75 @@ function generateMarkdownTranscript() {
     }
   }
 
-  lines.push(`---`, ``, `## 二、安全审计流水 (Security Audit Logs · 共 ${sessionAuditLogs.length} 条)`, ``);
-  for (const item of sessionAuditLogs) {
-    lines.push(`- \`[${item.timeStr}]\` **[${item.category}]** ${item.detail}`);
-  }
-  lines.push(``);
-
   return lines.join('\n');
 }
 
-function renderAuditAndMarkdownModalContent() {
+function updateMarkdownPreviewOnly() {
+  const validMsgs = getExportableMessages();
+  const chosenCount = validMsgs.filter((m) => selectedExportMsgIds.has(m.id)).length;
+  if (selectedMsgsCountEl) {
+    selectedMsgsCountEl.textContent = `已选 ${chosenCount} / ${validMsgs.length} 条`;
+  }
   if (mdTranscriptTextareaEl) {
     mdTranscriptTextareaEl.value = generateMarkdownTranscript();
   }
-  if (auditLogsListEl) {
-    auditLogsListEl.replaceChildren();
-    if (sessionAuditLogs.length === 0) {
+}
+
+function renderAuditAndMarkdownModalContent() {
+  syncExportSelectionDefaults();
+  const validMsgs = getExportableMessages();
+  for (const m of validMsgs) {
+    m._seenInExportModal = true;
+  }
+
+  if (exportMsgChecklistEl) {
+    exportMsgChecklistEl.replaceChildren();
+    if (validMsgs.length === 0) {
       const emptyEl = document.createElement('div');
-      emptyEl.className = 'audit-log-item';
-      emptyEl.textContent = '暂无审计事件';
-      auditLogsListEl.appendChild(emptyEl);
+      emptyEl.className = 'export-empty-tip';
+      emptyEl.textContent = '当前对话暂无可导出的私语消息';
+      exportMsgChecklistEl.appendChild(emptyEl);
     } else {
-      for (const log of [...sessionAuditLogs].reverse()) {
-        const row = document.createElement('div');
-        row.className = 'audit-log-item';
-        const tagClass =
-          log.category === 'CRYPTO' || log.category === 'PASSCODE'
-            ? 'tag-crypto'
-            : log.category === 'BURN' || log.category === 'REVOKE'
-              ? 'tag-burn'
-              : log.category === 'MSG'
-                ? 'tag-msg'
-                : 'tag-room';
-        row.innerHTML = `
-          <span class="audit-log-time">${log.timeStr}</span>
-          <span class="audit-log-tag ${tagClass}">${log.category}</span>
-          <span class="audit-log-detail"></span>
-        `;
-        row.querySelector('.audit-log-detail').textContent = log.detail;
-        auditLogsListEl.appendChild(row);
+      for (const msg of validMsgs) {
+        const labelEl = document.createElement('label');
+        labelEl.className = 'export-msg-item';
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'export-msg-checkbox';
+        cb.checked = selectedExportMsgIds.has(msg.id);
+        cb.addEventListener('change', () => {
+          if (cb.checked) {
+            selectedExportMsgIds.add(msg.id);
+          } else {
+            selectedExportMsgIds.delete(msg.id);
+          }
+          updateMarkdownPreviewOnly();
+        });
+
+        const senderProfile = getSenderDisplayProfile(
+          msg.originSenderId,
+          msg.senderAlias,
+          msg.senderColor,
+          msg.senderBg
+        );
+        const metaSpan = document.createElement('span');
+        metaSpan.className = 'export-msg-meta';
+        metaSpan.textContent = `[${formatTimeHHMM(msg.timestamp)}] ${senderProfile.alias}：`;
+
+        const snippetSpan = document.createElement('span');
+        snippetSpan.className = 'export-msg-snippet';
+        snippetSpan.textContent = getMessagePreviewSnippet(msg);
+
+        labelEl.appendChild(cb);
+        labelEl.appendChild(metaSpan);
+        labelEl.appendChild(snippetSpan);
+        exportMsgChecklistEl.appendChild(labelEl);
       }
     }
   }
+
+  updateMarkdownPreviewOnly();
 }
 
 // 跨标签页全局房间状态协调通道（使用 2.0 专属隔离命名空间）
@@ -1244,6 +1286,11 @@ function enterRoom(roomId, { isCreator = false, isBenchRoom = false, benchPhrase
   isWindChimeHung = false;
   remotePeerChimeWaiting = false;
   remoteChimePeerAlias = '';
+  selectedExportMsgIds.clear();
+  hasInitializedExportSelection = false;
+  customSessionLockPassword = '';
+  closeRailBurnPopover();
+  applyBurnTimerSetting(0, { notifyPeer: false, silentToast: true });
   updateWindChimeButtonUI();
   clearActiveReplyTarget();
   clearStagedAttachment();
@@ -4489,28 +4536,32 @@ function setBenchModalMode(mode) {
     benchTabCreateBtn.classList.toggle('is-active', isCreate);
     benchTabCreateBtn.setAttribute('aria-selected', isCreate ? 'true' : 'false');
   }
-  if (benchModalDescEl) {
-    benchModalDescEl.textContent =
-      currentBenchModalMode === 'create'
-        ? '首次与密友约定口令时在此设置。系统将自动进行全网防重检测，若重复会报错提醒重设；创建成功后，知道该密令的几个人可永久进入同一房间，无需发链接。'
-        : '只要你们两个人或几个人知道同一个专属密令，无需每次索要链接，随时输入密令即可永久进入同一个加密房间。';
-  }
   if (benchInputLabelEl) {
     benchInputLabelEl.textContent =
       currentBenchModalMode === 'create'
-        ? '设置你们的全新专属密令（自动防重检测）'
-        : '输入你们约定的专属密令';
+        ? '设置新密令'
+        : '专属密令';
+  }
+  const benchModalTipEl = document.getElementById('bench-modal-tip');
+  if (benchModalTipEl) {
+    benchModalTipEl.setAttribute(
+      'data-tip',
+      currentBenchModalMode === 'create'
+        ? '首次与密友约定口令时在此设置。系统将自动进行全网防重检测，若重复会提醒重设；创建成功后，知道该密令的人可永久进入同一房间，无需发链接。'
+        : '只要你们约定同一个专属密令，无需每次发送链接，随时输入该密令即可永久进入同一个加密房间。'
+    );
   }
   if (confirmBenchBtnTextEl) {
     confirmBenchBtnTextEl.textContent =
       currentBenchModalMode === 'create'
-        ? '✨ 确认设置并开启永久长椅'
-        : '🪑 凭密令 · 进入永久长椅';
+        ? '✨ 确认开启长椅'
+        : '🪑 进入长椅';
   }
   if (benchPhraseInputEl && benchPhraseInputEl.value.trim()) {
     probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl ? benchPinInputEl.value : '');
   } else {
     clearPasscodeDuplicateError();
+    if (benchProbeBoxEl) benchProbeBoxEl.classList.add('hidden');
   }
 }
 
@@ -4529,29 +4580,30 @@ function stopBenchRoomPresenceProbe() {
 
 function updateBenchProbeBannerUI(status, peerAlias = 'TA') {
   if (!benchProbeBoxEl || !benchProbeTextEl) return;
+  benchProbeBoxEl.classList.remove('hidden');
   if (status === 'terminated') {
     benchProbeBoxEl.classList.remove('is-waiting');
-    benchProbeTextEl.textContent = '🔥 该一次性会话链接已彻底销毁，请更换新密令或新建会话';
+    benchProbeTextEl.textContent = '🔥 该一次性会话已销毁，请更换新密令';
   } else if (status === 'chime-waiting') {
     benchProbeBoxEl.classList.add('is-waiting');
-    benchProbeTextEl.textContent = `🎐 密友（${peerAlias}）已在长椅挂起风铃等候你，点击下方立即重逢`;
+    benchProbeTextEl.textContent = `🎐 ${peerAlias} 已在长椅挂起风铃等候你`;
     if (landingBenchWaitingDotEl) landingBenchWaitingDotEl.classList.remove('hidden');
   } else if (status === 'active-waiting') {
     benchProbeBoxEl.classList.add('is-waiting');
-    benchProbeTextEl.textContent = `🟢 密友（${peerAlias}）当前正在房间内，点击下方按钮立即会合`;
+    benchProbeTextEl.textContent = `🟢 ${peerAlias} 当前正在房间内`;
     if (landingBenchWaitingDotEl) landingBenchWaitingDotEl.classList.remove('hidden');
   } else if (status === 'claimed') {
     benchProbeBoxEl.classList.add('is-waiting');
     benchProbeTextEl.textContent =
       currentBenchModalMode === 'create'
-        ? '⚠️ 检测到该密令已被注册占用，请重新设置一个不重复的密令'
-        : '🪑 该永久专属密令已激活 · 点击下方即可进入房间（密友凭此密令可随时进入）';
+        ? '⚠️ 该密令已被占用，请更换'
+        : '🪑 密令已就绪，点击下方即可进入';
   } else {
     benchProbeBoxEl.classList.remove('is-waiting');
     benchProbeTextEl.textContent =
       currentBenchModalMode === 'create'
-        ? '✨ 该密令当前无人占用，设置后你们几个人凭此密令即可永久进入同一房间'
-        : '该密令房间当前暂无人在线 · 进入后可挂起风铃等候密友随时到来';
+        ? '✨ 密令可用，设置后可永久进入'
+        : '当前暂无人在线，进入后可挂起风铃守候';
   }
 }
 
@@ -4561,9 +4613,9 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
   const pinVal = (rawPin || (benchPinInputEl ? benchPinInputEl.value : '') || '').trim();
   if (!trimmed) {
     clearPasscodeDuplicateError();
-    if (benchProbeBoxEl && benchProbeTextEl) {
+    if (benchProbeBoxEl) {
       benchProbeBoxEl.classList.remove('is-waiting');
-      benchProbeTextEl.textContent = '输入密令后，将自动检测密令唯一性及长椅上是否有密友正在等候...';
+      benchProbeBoxEl.classList.add('hidden');
     }
     return;
   }
@@ -5483,8 +5535,7 @@ if (cycleBubbleColorBtn) {
   });
 }
 
-// 10.2 多档阅后即焚定时器（已读后 5s / 15s / 30s / 1m / 5m 自动双向销毁）
-const BURN_CYCLE_OPTIONS = [0, 5, 15, 30, 60, 300];
+// 10.2 多档阅后即焚定时器（默认不焚，点击左侧图标弹出列表一次性选择：无定时 / 5s / 15s / 30s / 1m / 5m）
 function applyBurnTimerSetting(seconds, { notifyPeer = true, peerAlias = '', silentToast = false } = {}) {
   const cleanSec = Math.max(0, Number(seconds) || 0);
   currentBurnTimerSeconds = cleanSec;
@@ -5499,8 +5550,15 @@ function applyBurnTimerSetting(seconds, { notifyPeer = true, peerAlias = '', sil
       railBurnBadgeEl.textContent = cleanSec >= 60 ? `${Math.round(cleanSec / 60)}m` : `${cleanSec}s`;
       railBurnBadgeEl.classList.remove('hidden');
     } else {
+      railBurnBadgeEl.textContent = '';
       railBurnBadgeEl.classList.add('hidden');
     }
+  }
+  if (railBurnPopoverEl) {
+    railBurnPopoverEl.querySelectorAll('.burn-option-item').forEach((item) => {
+      const optSec = Number(item.dataset.burnSec) || 0;
+      item.classList.toggle('is-selected', optSec === cleanSec);
+    });
   }
   if (notifyPeer && activeRoomId && !isSessionTerminated) {
     broadcastEnvelopePacket({
@@ -5511,9 +5569,23 @@ function applyBurnTimerSetting(seconds, { notifyPeer = true, peerAlias = '', sil
     });
   }
   if (!silentToast) {
-    const label = cleanSec === 0 ? '关闭阅后即焚' : `开启阅后 ${cleanSec} 秒自动即焚`;
+    const label =
+      cleanSec === 0
+        ? '无定时（默认不焚）'
+        : cleanSec >= 60
+          ? `阅后 ${Math.round(cleanSec / 60)} 分钟自动即焚`
+          : `阅后 ${cleanSec} 秒自动即焚`;
     appendAuditLog('BURN', peerAlias ? `${peerAlias} 同步设定会话为「${label}」` : `设定当前会话为「${label}」`);
-    showToast(peerAlias ? `🔥 ${peerAlias} 已将会话设为「${label}」` : `🔥 已${label}`);
+    showToast(peerAlias ? `🔥 ${peerAlias} 已将会话设为「${label}」` : `🔥 已设为「${label}」`);
+  }
+}
+
+function closeRailBurnPopover() {
+  if (railBurnPopoverEl) {
+    railBurnPopoverEl.classList.add('hidden');
+  }
+  if (railBurnBtn) {
+    railBurnBtn.setAttribute('aria-expanded', 'false');
   }
 }
 
@@ -5523,11 +5595,29 @@ if (burnTimerSelectEl) {
   });
 }
 
-if (railBurnBtn) {
-  railBurnBtn.addEventListener('click', () => {
-    const idx = BURN_CYCLE_OPTIONS.indexOf(currentBurnTimerSeconds);
-    const nextSec = BURN_CYCLE_OPTIONS[(idx + 1) % BURN_CYCLE_OPTIONS.length];
-    applyBurnTimerSetting(nextSec, { notifyPeer: true });
+if (railBurnBtn && railBurnPopoverEl) {
+  railBurnBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const willOpen = railBurnPopoverEl.classList.contains('hidden');
+    railBurnPopoverEl.classList.toggle('hidden', !willOpen);
+    railBurnBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+
+  railBurnPopoverEl.querySelectorAll('.burn-option-item').forEach((item) => {
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const targetSec = Number(item.dataset.burnSec) || 0;
+      closeRailBurnPopover();
+      if (targetSec !== currentBurnTimerSeconds) {
+        applyBurnTimerSetting(targetSec, { notifyPeer: true });
+      }
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (railBurnWrapEl && !railBurnWrapEl.contains(e.target)) {
+      closeRailBurnPopover();
+    }
   });
 }
 
@@ -5695,7 +5785,33 @@ if (farewellCancelBtn) {
   });
 }
 
-// 10.7 老板键工作备忘录伪装（双击 Esc / Alt+P / 点击左侧「🛡️防窥」一键切换）
+// 10.7 雾隐防窥落锁（开启后必须输入入房间密令/密码方可解锁，防止旁人随意点开或按 Esc 绕过）
+let shieldNeedsPasswordSetup = false;
+
+function hasRoomPasscodeForShield() {
+  return Boolean(
+    (currentBenchPhrase && currentBenchPhrase.trim()) ||
+      (activeRoomId && activeRoomId.startsWith('bench_')) ||
+      (customSessionLockPassword && customSessionLockPassword.trim())
+  );
+}
+
+function triggerShieldError(msgText) {
+  if (shieldErrorTextEl) {
+    shieldErrorTextEl.textContent = msgText || '⚠️ 房间密令或密码不正确，请核对后重试';
+    shieldErrorTextEl.classList.remove('hidden');
+  }
+  if (privacyShieldCardEl) {
+    privacyShieldCardEl.classList.remove('is-shaking');
+    void privacyShieldCardEl.offsetWidth;
+    privacyShieldCardEl.classList.add('is-shaking');
+  }
+  if (shieldPasswordInputEl) {
+    shieldPasswordInputEl.focus();
+    shieldPasswordInputEl.select();
+  }
+}
+
 function setPrivacyShieldState(active) {
   isPrivacyShieldActive = Boolean(active);
   if (privacyShieldOverlayEl) {
@@ -5705,6 +5821,44 @@ function setPrivacyShieldState(active) {
     privacyShieldBtn.classList.toggle('is-active', isPrivacyShieldActive);
   }
   document.title = isPrivacyShieldActive ? 'QuickNotes · 个人工作备忘录' : DEFAULT_DOC_TITLE;
+
+  if (isPrivacyShieldActive) {
+    if (shieldErrorTextEl) shieldErrorTextEl.classList.add('hidden');
+    if (shieldPasswordInputEl) {
+      shieldPasswordInputEl.value = '';
+      shieldPasswordInputEl.type = 'password';
+    }
+    if (!hasRoomPasscodeForShield()) {
+      shieldNeedsPasswordSetup = true;
+      if (shieldDescEl) {
+        shieldDescEl.textContent = '当前为随机链接房间，首次落锁请设置一个本房间防窥密码（解锁时需输入此密码）：';
+      }
+      if (shieldPasswordInputEl) {
+        shieldPasswordInputEl.placeholder = '请设置防窥解锁密码...';
+      }
+      if (unlockShieldBtnTextEl) {
+        unlockShieldBtnTextEl.textContent = '确认设密并落锁';
+      }
+    } else {
+      shieldNeedsPasswordSetup = false;
+      if (shieldDescEl) {
+        shieldDescEl.textContent =
+          isCurrentBenchRoom || (activeRoomId && activeRoomId.startsWith('bench_'))
+            ? '当前对话已被多层毛玻璃锁闭。请输入进入本房间的专属密令后解锁：'
+            : '当前对话已被多层毛玻璃锁闭。请输入刚才设置的房间防窥密码后解锁：';
+      }
+      if (shieldPasswordInputEl) {
+        shieldPasswordInputEl.placeholder = '请输入入房间的密令 / 密码...';
+      }
+      if (unlockShieldBtnTextEl) {
+        unlockShieldBtnTextEl.textContent = '验证密码并回到私语';
+      }
+    }
+    setTimeout(() => {
+      if (shieldPasswordInputEl) shieldPasswordInputEl.focus();
+    }, 50);
+  }
+
   if (
     window.SiyuAndroidBridge &&
     typeof window.SiyuAndroidBridge.setPrivacyScreenShield === 'function'
@@ -5717,20 +5871,104 @@ function setPrivacyShieldState(active) {
   }
 }
 
+async function handleShieldUnlockOrSetup() {
+  if (!isPrivacyShieldActive) return;
+  const typed = shieldPasswordInputEl ? shieldPasswordInputEl.value.trim() : '';
+
+  if (shieldNeedsPasswordSetup) {
+    if (!typed) {
+      triggerShieldError('⚠️ 请先设置一个防窥解锁密码');
+      return;
+    }
+    customSessionLockPassword = typed;
+    shieldNeedsPasswordSetup = false;
+    if (shieldErrorTextEl) shieldErrorTextEl.classList.add('hidden');
+    if (shieldPasswordInputEl) {
+      shieldPasswordInputEl.value = '';
+      shieldPasswordInputEl.placeholder = '请输入房间防窥密码解锁...';
+    }
+    if (shieldDescEl) {
+      shieldDescEl.textContent = '防窥密码已生效。请输入刚才设置的房间密码以解锁回到私语：';
+    }
+    if (unlockShieldBtnTextEl) {
+      unlockShieldBtnTextEl.textContent = '验证密码并回到私语';
+    }
+    showToast('🛡️ 防窥密码已设定，输入密码即可解锁');
+    return;
+  }
+
+  if (!typed) {
+    triggerShieldError('⚠️ 请输入入房间的密令或密码后再解锁');
+    return;
+  }
+
+  let matched = false;
+  if (currentBenchPhrase && typed === currentBenchPhrase.trim()) {
+    matched = true;
+  } else if (
+    currentBenchPhrase &&
+    currentBenchPin &&
+    typed === `${currentBenchPhrase.trim()}#${currentBenchPin.trim()}`
+  ) {
+    matched = true;
+  } else if (customSessionLockPassword && typed === customSessionLockPassword.trim()) {
+    matched = true;
+  } else if (activeRoomId && activeRoomId.startsWith('bench_')) {
+    const derived = await deriveBenchRoomIdFromPhrase(typed, currentBenchPin || '');
+    const derivedPlain = await deriveBenchRoomIdFromPhrase(typed, '');
+    if (derived === activeRoomId || derivedPlain === activeRoomId) {
+      matched = true;
+      if (!currentBenchPhrase) currentBenchPhrase = typed;
+    }
+  }
+
+  if (!matched) {
+    triggerShieldError('⚠️ 入房间密令或密码不正确，无法打开防窥屏障');
+    return;
+  }
+
+  setPrivacyShieldState(false);
+  showToast('🔓 密令验证通过，已回到私语');
+}
+
 if (privacyShieldBtn) {
   privacyShieldBtn.addEventListener('click', () => {
-    setPrivacyShieldState(!isPrivacyShieldActive);
+    if (!isPrivacyShieldActive) {
+      setPrivacyShieldState(true);
+    } else if (shieldPasswordInputEl) {
+      shieldPasswordInputEl.focus();
+    }
   });
 }
 if (exitDisguiseBtn) {
   exitDisguiseBtn.addEventListener('click', () => {
-    setPrivacyShieldState(false);
+    handleShieldUnlockOrSetup();
+  });
+}
+if (shieldPasswordInputEl) {
+  shieldPasswordInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleShieldUnlockOrSetup();
+    }
+  });
+  shieldPasswordInputEl.addEventListener('input', () => {
+    if (shieldErrorTextEl) shieldErrorTextEl.classList.add('hidden');
+  });
+}
+if (toggleShieldPwdVisBtn && shieldPasswordInputEl) {
+  toggleShieldPwdVisBtn.addEventListener('click', () => {
+    shieldPasswordInputEl.type =
+      shieldPasswordInputEl.type === 'password' ? 'text' : 'password';
+    shieldPasswordInputEl.focus();
   });
 }
 window.addEventListener('keydown', (e) => {
   if (e.altKey && (e.key === 'p' || e.key === 'P')) {
     e.preventDefault();
-    setPrivacyShieldState(!isPrivacyShieldActive);
+    if (!isPrivacyShieldActive) {
+      setPrivacyShieldState(true);
+    }
     return;
   }
   if (e.key === 'Escape') {
@@ -5738,7 +5976,10 @@ window.addEventListener('keydown', (e) => {
     if (now - lastEscPressAt < 420) {
       e.preventDefault();
       lastEscPressAt = 0;
-      setPrivacyShieldState(!isPrivacyShieldActive);
+      // 双击 Esc 仅允许快速落锁，已落锁状态下严禁绕过密码直接解锁
+      if (!isPrivacyShieldActive) {
+        setPrivacyShieldState(true);
+      }
     } else {
       lastEscPressAt = now;
     }
@@ -5813,11 +6054,10 @@ if (okZkModalBtn) {
   okZkModalBtn.addEventListener('click', closeZkInspectorModal);
 }
 
-// 10.10 审计 Logs & Markdown (.md) 聊天记录中心弹窗控制
-function openAuditAndMarkdownModal(defaultTab = 'md') {
+// 10.10 聊天记录选择与导出 (.md) 弹窗控制
+function openAuditAndMarkdownModal() {
   if (!auditMdModalEl) return;
   renderAuditAndMarkdownModalContent();
-  switchAuditMdTab(defaultTab);
   auditMdModalEl.classList.remove('hidden');
 }
 
@@ -5827,33 +6067,38 @@ function closeAuditAndMarkdownModal() {
   }
 }
 
-function switchAuditMdTab(tabName) {
-  const isMd = tabName !== 'audit';
-  if (tabMdRecordBtn) tabMdRecordBtn.classList.toggle('is-active', isMd);
-  if (tabAuditLogsBtn) tabAuditLogsBtn.classList.toggle('is-active', !isMd);
-  if (panelMdRecordEl) panelMdRecordEl.classList.toggle('hidden', !isMd);
-  if (panelAuditLogsEl) panelAuditLogsEl.classList.toggle('hidden', isMd);
-}
-
 if (openAuditMdBtn) {
-  openAuditMdBtn.addEventListener('click', () => openAuditAndMarkdownModal('md'));
+  openAuditMdBtn.addEventListener('click', () => openAuditAndMarkdownModal());
 }
 if (closeAuditMdBtn) {
   closeAuditMdBtn.addEventListener('click', closeAuditAndMarkdownModal);
 }
-if (tabMdRecordBtn) {
-  tabMdRecordBtn.addEventListener('click', () => switchAuditMdTab('md'));
+if (selectAllMsgsBtn) {
+  selectAllMsgsBtn.addEventListener('click', () => {
+    for (const m of getExportableMessages()) {
+      selectedExportMsgIds.add(m.id);
+    }
+    renderAuditAndMarkdownModalContent();
+  });
 }
-if (tabAuditLogsBtn) {
-  tabAuditLogsBtn.addEventListener('click', () => switchAuditMdTab('audit'));
+if (invertSelectMsgsBtn) {
+  invertSelectMsgsBtn.addEventListener('click', () => {
+    for (const m of getExportableMessages()) {
+      if (selectedExportMsgIds.has(m.id)) {
+        selectedExportMsgIds.delete(m.id);
+      } else {
+        selectedExportMsgIds.add(m.id);
+      }
+    }
+    renderAuditAndMarkdownModalContent();
+  });
 }
 
 if (copyMdTranscriptBtn) {
   copyMdTranscriptBtn.addEventListener('click', async () => {
     const mdText = generateMarkdownTranscript();
     await copyTextSafely(mdText);
-    appendAuditLog('ROOM', '复制了当前会话的 Markdown (.md) 聊天记录');
-    showToast('📋 已复制完整 Markdown (.md) 聊天记录');
+    showToast('📋 已复制所选聊天记录 (.md)');
   });
 }
 
@@ -5867,50 +6112,26 @@ if (downloadMdTranscriptBtn) {
     a.download = `siyu-chat-record-${Date.now()}.md`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-    appendAuditLog('ROOM', '导出了当前会话的 Markdown (.md) 聊天记录文件');
     showToast('📥 已导出 .md 聊天记录文件');
   });
 }
 
-if (copyAuditLogsBtn) {
-  copyAuditLogsBtn.addEventListener('click', async () => {
-    const logLines = sessionAuditLogs
-      .map((item) => `[${item.timeStr}] [${item.category}] ${item.detail}`)
-      .join('\n');
-    await copyTextSafely(logLines || '暂无审计日志');
-    showToast('📋 已复制全部安全审计日志 (Audit Logs)');
-  });
-}
-
-if (downloadAuditLogsBtn) {
-  downloadAuditLogsBtn.addEventListener('click', () => {
-    const logLines = [
-      `# 私语 (Siyu) · 安全审计日志 (Security Audit Logs)`,
-      `# 导出时间: ${formatFullTimestamp(Date.now())}`,
-      ``,
-      ...sessionAuditLogs.map((item) => `[${item.timeStr}] [${item.category}] ${item.detail}`)
-    ].join('\n');
-    const blob = new Blob([logLines], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `siyu-audit-logs-${Date.now()}.log`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-    showToast('📥 已导出安全审计日志 (.log)');
-  });
-}
-
-// 10.11 东方意境同频声景（夜雨听竹 / 空山松风 / 围炉雪夜 / 古琴泛音）
+// 10.11 东方意境同频白噪音合成引擎（夜雨 / 竹风 / 围炉 / 颂钵 —— WebAudio 真实环境声合成）
 let soundscapeAudioCtx = null;
 let soundscapeNodes = [];
-let currentSoundscapeId = 'none';
+let soundscapeTimers = [];
+let currentSoundscapeId = 'off';
 
 function stopAmbientSoundscape() {
+  for (const timer of soundscapeTimers) {
+    clearInterval(timer);
+    clearTimeout(timer);
+  }
+  soundscapeTimers = [];
   for (const node of soundscapeNodes) {
     try {
-      if (node.stop) node.stop();
-      if (node.disconnect) node.disconnect();
+      if (typeof node.stop === 'function') node.stop();
+      if (typeof node.disconnect === 'function') node.disconnect();
     } catch {
       // 忽略异常
     }
@@ -5918,16 +6139,69 @@ function stopAmbientSoundscape() {
   soundscapeNodes = [];
 }
 
-function playAmbientSoundscape(sceneId, { notifyPeer = true } = {}) {
+function createColoredNoiseBuffer(ctx, type = 'pink', durationSec = 4) {
+  const sampleRate = ctx.sampleRate;
+  const frameCount = Math.floor(sampleRate * durationSec);
+  const buffer = ctx.createBuffer(2, frameCount, sampleRate);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const out = buffer.getChannelData(ch);
+    if (type === 'brown') {
+      let lastOut = 0.0;
+      for (let i = 0; i < frameCount; i++) {
+        const white = Math.random() * 2 - 1;
+        out[i] = (lastOut + 0.02 * white) / 1.02;
+        lastOut = out[i];
+        out[i] *= 3.2;
+      }
+    } else {
+      // Voss-McCartney / Kellet Pink Noise Filter
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < frameCount; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+        b6 = white * 0.115926;
+      }
+    }
+  }
+  return buffer;
+}
+
+function normalizeSceneId(rawId) {
+  const map = {
+    none: 'off',
+    off: 'off',
+    rain: 'rain',
+    'night-rain': 'rain',
+    bamboo: 'bamboo',
+    'bamboo-wind': 'bamboo',
+    hearth: 'hearth',
+    'hearth-fire': 'hearth',
+    bowl: 'bowl',
+    'guqin-zen': 'bowl'
+  };
+  return map[rawId] || 'off';
+}
+
+function playAmbientSoundscape(rawSceneId, { notifyPeer = true } = {}) {
   stopAmbientSoundscape();
-  currentSoundscapeId = sceneId || 'none';
-  document.querySelectorAll('#soundscape-bar .sound-chip').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.sound === currentSoundscapeId);
+  const sceneId = normalizeSceneId(rawSceneId);
+  currentSoundscapeId = sceneId;
+
+  document.querySelectorAll('.soundscape-chip, #soundscape-bar .sound-chip').forEach((btn) => {
+    const btnScene = normalizeSceneId(btn.dataset.sound || 'off');
+    btn.classList.toggle('is-active', btnScene === currentSoundscapeId);
   });
 
-  if (currentSoundscapeId === 'none') {
+  if (currentSoundscapeId === 'off') {
     if (notifyPeer && activeRoomId && !isSessionTerminated) {
-      broadcastEnvelopePacket({ kind: 'soundscape-sync', senderId: selfId, sceneId: 'none', alias: myProfile.alias });
+      broadcastEnvelopePacket({ kind: 'soundscape-sync', senderId: selfId, sceneId: 'off', alias: myProfile.alias });
     }
     return;
   }
@@ -5936,19 +6210,208 @@ function playAmbientSoundscape(sceneId, { notifyPeer = true } = {}) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     if (!soundscapeAudioCtx) soundscapeAudioCtx = new AudioCtx();
-    if (soundscapeAudioCtx.state === 'suspended') soundscapeAudioCtx.resume();
+    if (soundscapeAudioCtx.state === 'suspended') {
+      soundscapeAudioCtx.resume();
+    }
 
-    const osc = soundscapeAudioCtx.createOscillator();
-    const gain = soundscapeAudioCtx.createGain();
-    const freqMap = { 'night-rain': 174, 'bamboo-wind': 285, 'hearth-fire': 136.1, 'guqin-zen': 432 };
-    osc.type = 'sine';
-    osc.frequency.value = freqMap[currentSoundscapeId] || 220;
-    gain.gain.value = 0.018;
-    osc.connect(gain);
-    gain.connect(soundscapeAudioCtx.destination);
-    osc.start();
-    soundscapeNodes.push(osc, gain);
-    appendAuditLog('ROOM', `开启同频意境声景「${currentSoundscapeId}」`);
+    const ctx = soundscapeAudioCtx;
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.01, ctx.currentTime);
+    masterGain.gain.linearRampToValueAtTime(0.32, ctx.currentTime + 0.6);
+    masterGain.connect(ctx.destination);
+    soundscapeNodes.push(masterGain);
+
+    if (currentSoundscapeId === 'rain') {
+      // 🌧️ 夜雨：双层粉红/棕噪雨幕 + 窗檐雨滴轻敲泛音
+      const pinkSrc = ctx.createBufferSource();
+      pinkSrc.buffer = createColoredNoiseBuffer(ctx, 'pink', 5);
+      pinkSrc.loop = true;
+
+      const rainFilter = ctx.createBiquadFilter();
+      rainFilter.type = 'bandpass';
+      rainFilter.frequency.value = 1150;
+      rainFilter.Q.value = 0.75;
+
+      const rainGain = ctx.createGain();
+      rainGain.gain.value = 0.55;
+
+      const deepSrc = ctx.createBufferSource();
+      deepSrc.buffer = createColoredNoiseBuffer(ctx, 'brown', 5);
+      deepSrc.loop = true;
+
+      const deepFilter = ctx.createBiquadFilter();
+      deepFilter.type = 'lowpass';
+      deepFilter.frequency.value = 420;
+
+      const deepGain = ctx.createGain();
+      deepGain.gain.value = 0.42;
+
+      pinkSrc.connect(rainFilter);
+      rainFilter.connect(rainGain);
+      rainGain.connect(masterGain);
+
+      deepSrc.connect(deepFilter);
+      deepFilter.connect(deepGain);
+      deepGain.connect(masterGain);
+
+      pinkSrc.start();
+      deepSrc.start();
+      soundscapeNodes.push(pinkSrc, rainFilter, rainGain, deepSrc, deepFilter, deepGain);
+
+      // 随机檐下水滴声
+      const dropTimer = setInterval(() => {
+        if (currentSoundscapeId !== 'rain' || !soundscapeAudioCtx) return;
+        if (Math.random() > 0.65) return;
+        const now = ctx.currentTime;
+        const dropOsc = ctx.createOscillator();
+        const dropGain = ctx.createGain();
+        const baseFreq = 900 + Math.random() * 750;
+        dropOsc.type = 'sine';
+        dropOsc.frequency.setValueAtTime(baseFreq, now);
+        dropOsc.frequency.exponentialRampToValueAtTime(baseFreq * 1.35, now + 0.045);
+        dropGain.gain.setValueAtTime(0.001, now);
+        dropGain.gain.linearRampToValueAtTime(0.035, now + 0.008);
+        dropGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.055);
+        dropOsc.connect(dropGain);
+        dropGain.connect(masterGain);
+        dropOsc.start(now);
+        dropOsc.stop(now + 0.06);
+      }, 220);
+      soundscapeTimers.push(dropTimer);
+    } else if (currentSoundscapeId === 'bamboo') {
+      // 🍃 竹风：LFO 呼吸调制的穿林风声 + 偶发空灵竹风铃泛音
+      const windSrc = ctx.createBufferSource();
+      windSrc.buffer = createColoredNoiseBuffer(ctx, 'pink', 6);
+      windSrc.loop = true;
+
+      const windFilter = ctx.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.value = 480;
+      windFilter.Q.value = 2.6;
+
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 0.14; // 约 7 秒一次穿林风浪起伏
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 260;
+      lfo.connect(windFilter.frequency);
+
+      const windGain = ctx.createGain();
+      windGain.gain.value = 0.65;
+
+      windSrc.connect(windFilter);
+      windFilter.connect(windGain);
+      windGain.connect(masterGain);
+
+      windSrc.start();
+      lfo.start();
+      soundscapeNodes.push(windSrc, windFilter, lfo, lfoGain, windGain);
+
+      // 偶发清脆竹林风铃木音
+      const bambooNotes = [528, 594, 660, 792, 880];
+      const chimeTimer = setInterval(() => {
+        if (currentSoundscapeId !== 'bamboo' || !soundscapeAudioCtx) return;
+        if (Math.random() > 0.45) return;
+        const now = ctx.currentTime;
+        const note = bambooNotes[Math.floor(Math.random() * bambooNotes.length)];
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(note, now);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.045, now + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0005, now + 0.65);
+        osc.connect(g);
+        g.connect(masterGain);
+        osc.start(now);
+        osc.stop(now + 0.7);
+      }, 1400);
+      soundscapeTimers.push(chimeTimer);
+    } else if (currentSoundscapeId === 'hearth') {
+      // 🔥 围炉：温暖低频炉火暖流 + 柴火噼啪火星声
+      const fireSrc = ctx.createBufferSource();
+      fireSrc.buffer = createColoredNoiseBuffer(ctx, 'brown', 5);
+      fireSrc.loop = true;
+
+      const fireFilter = ctx.createBiquadFilter();
+      fireFilter.type = 'lowpass';
+      fireFilter.frequency.value = 260;
+
+      const fireGain = ctx.createGain();
+      fireGain.gain.value = 0.62;
+
+      fireSrc.connect(fireFilter);
+      fireFilter.connect(fireGain);
+      fireGain.connect(masterGain);
+      fireSrc.start();
+      soundscapeNodes.push(fireSrc, fireFilter, fireGain);
+
+      // 柴火噼啪火星声
+      const crackleBuf = createColoredNoiseBuffer(ctx, 'pink', 1);
+      const crackleTimer = setInterval(() => {
+        if (currentSoundscapeId !== 'hearth' || !soundscapeAudioCtx) return;
+        if (Math.random() > 0.58) return;
+        const now = ctx.currentTime;
+        const burst = ctx.createBufferSource();
+        burst.buffer = crackleBuf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1800 + Math.random() * 1600;
+        bp.Q.value = 3.2;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.14 + Math.random() * 0.1, now + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+        burst.connect(bp);
+        bp.connect(g);
+        g.connect(masterGain);
+        burst.start(now, Math.random() * 0.8, 0.04);
+      }, 160);
+      soundscapeTimers.push(crackleTimer);
+    } else if (currentSoundscapeId === 'bowl') {
+      // 🔔 颂钵：西藏颂钵泛音共振 + 周期性轻叩钵音
+      const partials = [
+        { freq: 216, amp: 0.22 },
+        { freq: 432, amp: 0.14 },
+        { freq: 648, amp: 0.06 }
+      ];
+      for (const p of partials) {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = p.freq;
+        g.gain.value = p.amp;
+        osc.connect(g);
+        g.connect(masterGain);
+        osc.start();
+        soundscapeNodes.push(osc, g);
+      }
+
+      const triggerBowlStrike = () => {
+        if (currentSoundscapeId !== 'bowl' || !soundscapeAudioCtx) return;
+        const now = ctx.currentTime;
+        const strikeOsc = ctx.createOscillator();
+        const strikeHarm = ctx.createOscillator();
+        const strikeGain = ctx.createGain();
+        strikeOsc.type = 'sine';
+        strikeOsc.frequency.setValueAtTime(432, now);
+        strikeHarm.type = 'sine';
+        strikeHarm.frequency.setValueAtTime(1296, now);
+        strikeGain.gain.setValueAtTime(0.001, now);
+        strikeGain.gain.linearRampToValueAtTime(0.24, now + 0.04);
+        strikeGain.gain.exponentialRampToValueAtTime(0.001, now + 4.5);
+        strikeOsc.connect(strikeGain);
+        strikeHarm.connect(strikeGain);
+        strikeGain.connect(masterGain);
+        strikeOsc.start(now);
+        strikeHarm.start(now);
+        strikeOsc.stop(now + 4.6);
+        strikeHarm.stop(now + 4.6);
+      };
+      triggerBowlStrike();
+      const bowlTimer = setInterval(triggerBowlStrike, 5800);
+      soundscapeTimers.push(bowlTimer);
+    }
   } catch {
     // 忽略浏览器自动播放限制
   }
@@ -5963,9 +6426,9 @@ function playAmbientSoundscape(sceneId, { notifyPeer = true } = {}) {
   }
 }
 
-document.querySelectorAll('#soundscape-bar .sound-chip').forEach((btn) => {
+document.querySelectorAll('.soundscape-chip, #soundscape-bar .sound-chip').forEach((btn) => {
   btn.addEventListener('click', () => {
-    playAmbientSoundscape(btn.dataset.sound || 'none', { notifyPeer: true });
+    playAmbientSoundscape(btn.dataset.sound || 'off', { notifyPeer: true });
   });
 });
 

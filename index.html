@@ -85,8 +85,11 @@
             </div>
           </div>
           <div class="gallery-caption">
-            <span>SIYU · ZERO-KNOWLEDGE WHISPER</span>
-            <span>端到端加密 · 阅后即焚</span>
+            <span>SIYU · WHISPER</span>
+            <span class="caption-with-tip">
+              端到端加密 · 阅后即焚
+              <span class="help-tip-badge" tabindex="0" data-tip="零注册、零服务器落盘，所有私语仅驻留此刻内存，散席即彻底归零。">?</span>
+            </span>
           </div>
         </div>
 
@@ -100,13 +103,16 @@
             <span>点击我，开始私语吧</span>
           </button>
 
-          <button id="open-bench-modal-btn" type="button" class="bench-entry-btn">
-            <svg class="bench-entry-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-              <path d="M4 15h16M6 15v4M18 15v4M5 11h14a1 1 0 0 1 1 1v3H4v-3a1 1 0 0 1 1-1z" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span>凭专属密令 · 去我们的长椅</span>
-            <span id="landing-bench-waiting-dot" class="bench-waiting-dot hidden" title="微风已至 · TA 正候你"></span>
-          </button>
+          <div class="bench-entry-row">
+            <button id="open-bench-modal-btn" type="button" class="bench-entry-btn">
+              <svg class="bench-entry-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                <path d="M4 15h16M6 15v4M18 15v4M5 11h14a1 1 0 0 1 1 1v3H4v-3a1 1 0 0 1 1-1z" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>凭专属密令 · 去我们的长椅</span>
+              <span id="landing-bench-waiting-dot" class="bench-waiting-dot hidden" title="微风已至 · TA 正候你"></span>
+            </button>
+            <span class="help-tip-badge" tabindex="0" data-tip="约定同一个专属密令，无需每次发送链接，随时输入密令即可进入同一个私密房间。">?</span>
+          </div>
         </div>
       </div>
     </section>
@@ -144,17 +150,46 @@
               <span id="rail-chime-dot" class="rail-status-dot hidden"></span>
             </button>
 
-            <!-- 4. 阅后即焚定时切换 -->
-            <button id="rail-burn-btn" type="button" class="rail-icon-btn" data-tooltip="阅后即焚定时" aria-label="阅后即焚定时">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
-                <circle cx="12" cy="13" r="8"/>
-                <path d="M12 9v4l2.5 2.5M9 2h6" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              <span id="rail-burn-badge" class="rail-micro-badge hidden">关</span>
-            </button>
+            <!-- 4. 阅后即焚定时菜单（默认不焚，点击展开小列表一次性选择） -->
+            <div class="rail-pop-wrap" id="rail-burn-wrap">
+              <button id="rail-burn-btn" type="button" class="rail-icon-btn" data-tooltip="阅后即焚（点击选择定时）" aria-label="阅后即焚定时选择" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                  <circle cx="12" cy="13" r="8"/>
+                  <path d="M12 9v4l2.5 2.5M9 2h6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span id="rail-burn-badge" class="rail-micro-badge hidden"></span>
+              </button>
+              <div id="rail-burn-popover" class="rail-burn-popover hidden" role="menu" aria-label="选择阅后即焚定时">
+                <div class="rail-popover-head">阅后即焚定时</div>
+                <button type="button" class="burn-option-item is-selected" data-burn-sec="0">
+                  <span>无定时（默认不焚）</span>
+                  <i class="burn-check">✓</i>
+                </button>
+                <button type="button" class="burn-option-item" data-burn-sec="5">
+                  <span>阅后 5 秒即焚</span>
+                  <i class="burn-check">✓</i>
+                </button>
+                <button type="button" class="burn-option-item" data-burn-sec="15">
+                  <span>阅后 15 秒即焚</span>
+                  <i class="burn-check">✓</i>
+                </button>
+                <button type="button" class="burn-option-item" data-burn-sec="30">
+                  <span>阅后 30 秒即焚</span>
+                  <i class="burn-check">✓</i>
+                </button>
+                <button type="button" class="burn-option-item" data-burn-sec="60">
+                  <span>阅后 1 分钟即焚</span>
+                  <i class="burn-check">✓</i>
+                </button>
+                <button type="button" class="burn-option-item" data-burn-sec="300">
+                  <span>阅后 5 分钟即焚</span>
+                  <i class="burn-check">✓</i>
+                </button>
+              </div>
+            </div>
 
-            <!-- 5. 审计 Logs & Markdown 聊天记录中心（原版全量增强） -->
-            <button id="open-audit-md-btn" type="button" class="rail-icon-btn" data-tooltip="审计 Logs 与 .md 聊天记录" aria-label="查看审计日志与Markdown聊天记录">
+            <!-- 5. 聊天记录选择与导出 (.md) -->
+            <button id="open-audit-md-btn" type="button" class="rail-icon-btn" data-tooltip="聊天记录选择与导出 (.md)" aria-label="聊天记录选择与导出">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round"/>
                 <polyline points="14 2 14 8 20 8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -162,7 +197,6 @@
                 <line x1="16" y1="17" x2="8" y2="17" stroke-linecap="round"/>
                 <line x1="10" y1="9" x2="8" y2="9" stroke-linecap="round"/>
               </svg>
-              <span id="rail-audit-count" class="rail-micro-badge">0</span>
             </button>
 
             <!-- 6. 双盲零知识加密检验 -->
@@ -321,10 +355,10 @@
               <div class="bench-chime-row">
                 <button id="wind-chime-btn" type="button" class="wind-chime-btn" title="挂起风铃后，对方一旦进入长椅，将立即响起风铃清音">
                   <span class="chime-icon" aria-hidden="true">🎐</span>
-                  <span id="wind-chime-btn-text">挂起风铃（对方上线即响）</span>
+                  <span id="wind-chime-btn-text">挂起风铃</span>
                 </button>
 
-                <div class="soundscape-bar" role="group" aria-label="双人同步东方环境声景">
+                <div id="soundscape-bar" class="soundscape-bar" role="group" aria-label="双人同步东方环境声景">
                   <span class="soundscape-label">共听声景：</span>
                   <button type="button" class="soundscape-chip is-active" data-sound="off">静音</button>
                   <button type="button" class="soundscape-chip" data-sound="rain">🌧️ 夜雨</button>
@@ -338,7 +372,8 @@
                   <span id="breeze-arrival-text">微风已至 · TA 正候你</span>
                 </div>
 
-                <span id="invite-format-hint" class="invite-format-hint"></span>
+                <span id="invite-format-tip" class="help-tip-badge" tabindex="0" data-tip="发给密友即可加入，对方入席后此栏将自动收起，留出纯净对话空间。">?</span>
+                <span id="invite-format-hint" class="invite-format-hint hidden"></span>
               </div>
             </div>
           </div>
@@ -406,8 +441,10 @@
             <div id="empty-chat-hint" class="empty-chat-hint">
               <div class="empty-glass-card">
                 <span class="empty-alcove-ornament" aria-hidden="true">❖</span>
-                <p class="empty-main-text">方寸私语，仅驻此刻内存</p>
-                <p class="empty-sub">一人一色莫兰迪毛玻璃气泡 · 双盲零知识端到端加密 · 左侧可随时查阅安全审计 Logs 与导出 .md 记录</p>
+                <p class="empty-main-text">
+                  方寸私语，仅驻此刻内存
+                  <span class="help-tip-badge" tabindex="0" data-tip="一人一色莫兰迪毛玻璃气泡 · 端到端零知识加密 · 散席前可点击左侧图标自由勾选并导出 .md 聊天记录。">?</span>
+                </p>
               </div>
             </div>
           </div>
@@ -609,35 +646,47 @@
     </section>
   </main>
 
-  <!-- ==================== 弹窗 1：专属长椅密令弹窗（用户自设口令 + 防重报错重设 + 多人永久进入免链接） ==================== -->
+  <!-- ==================== 弹窗 1：专属长椅密令弹窗（精简界面文字，备注说明收纳至 ? 提示框） ==================== -->
   <div id="bench-modal" class="bench-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bench-modal-title">
     <div class="bench-modal-sheet glass-modal-card">
       <div class="bench-modal-header">
         <div class="bench-modal-title-wrap">
           <span class="bench-modal-icon" aria-hidden="true">🪑</span>
-          <h3 id="bench-modal-title" class="bench-modal-title">我们的专属长椅 · 永久密令</h3>
+          <h3 id="bench-modal-title" class="bench-modal-title">我们的专属长椅</h3>
+          <span
+            id="bench-modal-tip"
+            class="help-tip-badge"
+            tabindex="0"
+            data-tip="只要你们约定同一个专属密令，无需每次发送链接，随时输入该密令即可永久进入同一个加密房间。"
+          >?</span>
         </div>
         <button id="close-bench-modal-btn" type="button" class="bench-modal-close" aria-label="关闭弹窗">✕</button>
       </div>
 
-      <!-- 模式切换：凭已有密令进入 vs 首次设置新密令（防重检测） -->
+      <!-- 模式切换：凭密令进入 vs 创建新密令 -->
       <div class="bench-mode-tabs" role="tablist" aria-label="专属密令模式">
         <button id="bench-tab-join" type="button" role="tab" aria-selected="true" class="bench-mode-tab is-active" data-mode="join">
-          🔑 凭已有密令进入（永久有效）
+          🔑 凭密令进入
         </button>
         <button id="bench-tab-create" type="button" role="tab" aria-selected="false" class="bench-mode-tab" data-mode="create">
-          ✨ 首次设置新密令（防重检测）
+          ✨ 首次设置新密令
         </button>
       </div>
 
-      <p id="bench-modal-desc" class="bench-modal-desc">
-        只要你们两个人或几个人知道同一个专属密令，<strong>无需每次询问或发送链接</strong>，随时输入密令即可永久进入同一个房间。
-      </p>
+      <p id="bench-modal-desc" class="bench-modal-desc hidden"></p>
 
       <div class="bench-form-grid">
         <div class="bench-input-group">
           <div class="bench-label-row">
-            <label id="bench-input-label" for="bench-phrase-input" class="bench-input-label">输入你们的专属密令（自定义口令）</label>
+            <div class="bench-label-with-tip">
+              <label id="bench-input-label" for="bench-phrase-input" class="bench-input-label">专属密令</label>
+              <span
+                id="bench-input-tip"
+                class="help-tip-badge"
+                tabindex="0"
+                data-tip="输入至少 4 位独特字符（如：梧桐巷口-0824）。输入后会自动检测长椅上是否有密友正在等候；创建模式下会自动执行全网防重检测。"
+              >?</span>
+            </div>
             <span id="passcode-check-badge" class="passcode-check-badge hidden"></span>
           </div>
           <div class="bench-phrase-input-row">
@@ -646,7 +695,7 @@
               type="text"
               class="bench-phrase-input"
               maxlength="48"
-              placeholder="例如：梧桐巷口第七张长椅-0824（至少4位独特字符）"
+              placeholder="输入至少 4 位专属密令..."
               autocomplete="off"
             />
             <button id="random-pin-btn" type="button" class="pin-random-btn" title="追加防重专属尾缀，确保口令全网唯一不撞车">
@@ -660,65 +709,60 @@
       <!-- 密令重复报错横幅（当检测到该密令已被他人设置占用或过于简单重复时立即报错） -->
       <div id="passcode-error-box" class="passcode-error-box hidden" role="alert">
         <span class="passcode-error-icon">⚠️</span>
-        <span id="passcode-error-text">该密令已被他人设置占用，为防止串房，请重新设置一个独特的密令！</span>
+        <span id="passcode-error-text">该密令已被他人设置占用，请重新设置一个独特的密令！</span>
       </div>
 
-      <!-- 实时候人风铃感知状态栏 -->
-      <div id="bench-probe-box" class="bench-probe-box">
+      <!-- 实时候人风铃感知状态栏（仅在用户输入密令后浮现，避免初始界面文字繁琐） -->
+      <div id="bench-probe-box" class="bench-probe-box hidden">
         <span id="bench-probe-dot" class="bench-probe-dot"></span>
-        <span id="bench-probe-text" class="bench-probe-text">输入密令后，将自动检测房间状态与长椅上是否有密友正在等候...</span>
+        <span id="bench-probe-text" class="bench-probe-text">正在检测长椅状态...</span>
       </div>
 
       <div class="bench-modal-actions">
         <button id="cancel-bench-modal-btn" type="button" class="bench-btn-ghost">返回</button>
         <button id="confirm-bench-enter-btn" type="button" class="bench-btn-primary">
-          <span id="confirm-bench-btn-text">🪑 凭密令 · 进入永久长椅</span>
+          <span id="confirm-bench-btn-text">🪑 进入长椅</span>
         </button>
       </div>
     </div>
   </div>
 
-  <!-- ==================== 弹窗 2：📜 安全审计 Logs 与 Markdown 聊天记录中心（原版全量增强） ==================== -->
+  <!-- ==================== 弹窗 2：📝 聊天记录选择与导出 (.md)（纯粹面向用户的记录筛选与导出，无任何监控/审计字样） ==================== -->
   <div id="audit-md-modal" class="bench-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="audit-md-title">
     <div class="bench-modal-sheet glass-modal-card audit-modal-card">
       <div class="bench-modal-header">
         <div class="bench-modal-title-wrap">
-          <span class="bench-modal-icon" aria-hidden="true">📜</span>
-          <h3 id="audit-md-title" class="bench-modal-title">私语安全审计 Logs & Markdown 聊天记录 (.md)</h3>
+          <span class="bench-modal-icon" aria-hidden="true">📝</span>
+          <h3 id="audit-md-title" class="bench-modal-title">聊天记录选择与导出 (.md)</h3>
+          <span
+            class="help-tip-badge"
+            tabindex="0"
+            data-tip="勾选需要留存的私语条目，下方将实时生成排版优雅的 Markdown (.md) 文本，可在散席归零前一键复制或下载保存。"
+          >?</span>
         </div>
         <button id="close-audit-md-btn" type="button" class="bench-modal-close" aria-label="关闭弹窗">✕</button>
       </div>
 
-      <div class="bench-mode-tabs" role="tablist" aria-label="审计与记录切换">
-        <button id="tab-md-record-btn" type="button" role="tab" aria-selected="true" class="bench-mode-tab is-active">
-          📝 Markdown 聊天记录 (.md 实时生成)
-        </button>
-        <button id="tab-audit-logs-btn" type="button" role="tab" aria-selected="false" class="bench-mode-tab">
-          🛡️ 实时安全审计日志 (Audit Logs)
-        </button>
-      </div>
-
-      <!-- 面板 A：Markdown 聊天记录实时归档与导出 -->
       <div id="panel-md-record" class="audit-tab-panel">
-        <p class="bench-modal-desc">
-          当前内存对话已实时排版为标准 Markdown (`.md`) 文档格式，包含房间密令摘要、参与者莫兰迪代号、时间戳、引用关系与已阅状态。离开或销毁前可一键复制或导出 `.md` 文件留存。
-        </p>
-        <textarea id="md-transcript-textarea" class="audit-code-viewer" readonly spellcheck="false" aria-label="Markdown格式聊天记录"></textarea>
-        <div class="bench-modal-actions">
-          <button id="copy-md-transcript-btn" type="button" class="bench-btn-ghost">📋 复制 .md 内容</button>
-          <button id="download-md-transcript-btn" type="button" class="bench-btn-primary">📥 导出保存聊天记录 (.md)</button>
+        <!-- 消息勾选操作工具栏 -->
+        <div class="export-select-toolbar">
+          <div class="export-select-left">
+            <button id="select-all-msgs-btn" type="button" class="export-mini-btn">全选</button>
+            <button id="invert-select-msgs-btn" type="button" class="export-mini-btn">反选</button>
+            <span id="selected-msgs-count" class="export-selected-count">已选 0 / 0 条</span>
+          </div>
+          <span class="export-format-tag">Markdown (.md)</span>
         </div>
-      </div>
 
-      <!-- 面板 B：实时安全审计日志 (Audit Logs) -->
-      <div id="panel-audit-logs" class="audit-tab-panel hidden">
-        <p class="bench-modal-desc">
-          实时记录双盲零知识密钥派生、WSS 加密中继握手、密令防重校验、密友入席/离席、消息加解密、修改、撤回与即焚全链路安全审计流水（仅驻当前内存）。
-        </p>
-        <div id="audit-logs-list" class="audit-logs-list" role="log"></div>
+        <!-- 可勾选消息列表 -->
+        <div id="export-msg-checklist" class="export-msg-checklist" role="group" aria-label="勾选要导出的聊天记录"></div>
+
+        <!-- 实时生成的 Markdown 预览 -->
+        <textarea id="md-transcript-textarea" class="audit-code-viewer" readonly spellcheck="false" aria-label="Markdown格式聊天记录预览"></textarea>
+
         <div class="bench-modal-actions">
-          <button id="copy-audit-logs-btn" type="button" class="bench-btn-ghost">📋 复制审计 Logs</button>
-          <button id="download-audit-logs-btn" type="button" class="bench-btn-primary">📥 导出审计日志 (.log / .md)</button>
+          <button id="copy-md-transcript-btn" type="button" class="bench-btn-ghost">📋 复制所选记录 (.md)</button>
+          <button id="download-md-transcript-btn" type="button" class="bench-btn-primary">📥 导出保存聊天记录 (.md)</button>
         </div>
       </div>
     </div>
@@ -782,14 +826,25 @@
     </div>
   </div>
 
-  <!-- ==================== 防窥毛玻璃遮罩层（Alt+P / 双击 Esc / 左侧防窥图标触发） ==================== -->
-  <div id="privacy-shield-overlay" class="privacy-shield-overlay hidden" role="dialog" aria-label="防窥毛玻璃遮罩已开启">
-    <div class="privacy-shield-card glass-crystal-shell">
+  <!-- ==================== 防窥毛玻璃遮罩层（需验证入房间密码/密令方可解锁） ==================== -->
+  <div id="privacy-shield-overlay" class="privacy-shield-overlay hidden" role="dialog" aria-modal="true" aria-label="防窥毛玻璃遮罩已落锁">
+    <div id="privacy-shield-card" class="privacy-shield-card glass-crystal-shell">
       <div class="shield-seal">密</div>
       <h3 class="shield-title">私语 · 雾隐防窥已落锁</h3>
-      <p class="shield-desc">当前对话已被多层毛玻璃遮蔽，防止旁人窥视。轻触下方按钮或按 Esc 即可回到对话。</p>
+      <p id="shield-desc" class="shield-desc">当前对话已被多层毛玻璃锁闭。请输入进入本房间的专属密令（或房间密码）后解锁：</p>
+      <div class="shield-pwd-box">
+        <input
+          id="shield-password-input"
+          type="password"
+          class="shield-password-input"
+          placeholder="请输入入房间的密令 / 密码..."
+          autocomplete="off"
+        />
+        <button id="toggle-shield-pwd-vis" type="button" class="shield-pwd-eye" title="显示或隐藏密码" aria-label="显示或隐藏密码">👁</button>
+      </div>
+      <p id="shield-error-text" class="shield-error-text hidden" role="alert">⚠️ 密令或密码不正确，请核对后重试</p>
       <button id="unlock-shield-btn" type="button" class="primary-whisper-btn shield-unlock-btn">
-        <span>解锁并回到私语</span>
+        <span id="unlock-shield-btn-text">验证密码并回到私语</span>
       </button>
     </div>
   </div>

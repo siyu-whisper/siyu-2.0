@@ -2801,3 +2801,330 @@ body {
     max-width: 86%;
   }
 }
+
+/* ==================== 10. 精巧「?」悬浮说明微标（隐藏繁琐备注文字，指针悬停/聚焦时优雅浮现） ==================== */
+.caption-with-tip,
+.bench-label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bench-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.bench-entry-row .bench-entry-btn {
+  flex: 1;
+}
+
+.help-tip-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1px solid var(--glass-outer-border);
+  background: var(--glass-composer-bg);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
+  flex-shrink: 0;
+  transition: all 0.18s ease;
+}
+
+.help-tip-badge:hover,
+.help-tip-badge:focus {
+  color: var(--text-main);
+  background: var(--glass-frosted-strong);
+  border-color: var(--brand-primary);
+  outline: none;
+}
+
+.help-tip-badge[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  width: max-content;
+  max-width: 250px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(34, 37, 46, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 10px 28px rgba(15, 20, 30, 0.25);
+  color: #F5F6FA;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
+  z-index: 999;
+}
+
+.help-tip-badge:hover[data-tip]::after,
+.help-tip-badge:focus[data-tip]::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ==================== 11. 左侧栏阅后即焚弹出小列表 (.rail-burn-popover) ==================== */
+.rail-pop-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rail-burn-popover {
+  position: absolute;
+  left: calc(100% + 12px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 176px;
+  padding: 7px;
+  border-radius: 16px;
+  background: var(--glass-frosted-strong);
+  backdrop-filter: blur(32px) saturate(170%);
+  -webkit-backdrop-filter: blur(32px) saturate(170%);
+  border: 1px solid var(--glass-outer-border);
+  box-shadow: 0 16px 38px rgba(18, 22, 32, 0.22), inset 0 1px 0 var(--glass-outer-highlight);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 320;
+}
+
+.rail-popover-head {
+  padding: 4px 9px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--glass-line);
+  margin-bottom: 2px;
+}
+
+.burn-option-item {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.burn-option-item:hover {
+  background: rgba(120, 130, 150, 0.12);
+}
+
+.burn-option-item .burn-check {
+  font-style: normal;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--micro-read);
+  opacity: 0;
+}
+
+.burn-option-item.is-selected {
+  background: rgba(46, 139, 110, 0.12);
+  color: var(--micro-read);
+  font-weight: 600;
+}
+
+.burn-option-item.is-selected .burn-check {
+  opacity: 1;
+}
+
+@media (max-width: 720px) {
+  .rail-burn-popover {
+    left: 0;
+    top: calc(100% + 8px);
+    transform: none;
+  }
+}
+
+/* ==================== 12. 聊天记录选择与导出 (.md) 交互清单 ==================== */
+.export-select-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.export-select-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.export-mini-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-outer-border);
+  background: var(--glass-composer-bg);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.export-mini-btn:hover {
+  color: var(--text-main);
+  border-color: var(--brand-primary);
+}
+
+.export-selected-count {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.export-format-tag {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(70, 120, 153, 0.12);
+  color: var(--micro-reply);
+  font-family: monospace;
+}
+
+.export-msg-checklist {
+  max-height: 158px;
+  overflow-y: auto;
+  border-radius: 14px;
+  border: 1px solid var(--glass-line);
+  background: var(--glass-composer-bg);
+  padding: 6px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.export-msg-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-main);
+  transition: background 0.14s ease;
+}
+
+.export-msg-item:hover {
+  background: rgba(120, 130, 150, 0.1);
+}
+
+.export-msg-checkbox {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--brand-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.export-msg-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.export-msg-snippet {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-poetic);
+}
+
+.export-empty-tip {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* ==================== 13. 防窥落锁密码输入框与错误抖动 ==================== */
+.shield-pwd-box {
+  position: relative;
+  width: 100%;
+  margin: 4px 0 10px;
+  display: flex;
+  align-items: center;
+}
+
+.shield-password-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 38px 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-outer-border);
+  background: var(--glass-composer-bg);
+  color: var(--text-main);
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.shield-password-input:focus {
+  border-color: var(--brand-primary);
+  box-shadow: 0 0 0 3px rgba(74, 68, 88, 0.14);
+}
+
+.shield-pwd-eye {
+  position: absolute;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.shield-error-text {
+  font-size: 12px;
+  color: var(--micro-delete);
+  margin: -2px 0 10px;
+}
+
+@keyframes shieldShake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-7px); }
+  40%, 80% { transform: translateX(7px); }
+}
+
+.privacy-shield-card.is-shaking {
+  animation: shieldShake 0.36s ease;
+}
+
