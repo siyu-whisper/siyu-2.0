@@ -694,6 +694,9 @@ body {
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 在线状态小绿点（图2 "● Online" 极简风格） */
@@ -704,6 +707,7 @@ body {
   font-size: 11.5px;
   color: var(--text-secondary);
   letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 .status-dot {
@@ -711,6 +715,7 @@ body {
   height: 6.5px;
   border-radius: 50%;
   background: #C49752;
+  flex-shrink: 0;
 }
 
 .connection-badge.connected {
@@ -727,6 +732,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
 }
 
 .self-alias-btn,
@@ -741,6 +747,8 @@ body {
   backdrop-filter: blur(10px);
   color: var(--text-secondary);
   font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.18s ease;
 }
@@ -2738,14 +2746,19 @@ body {
   transition: opacity 0.25s ease;
 }
 
-/* ==================== 手机端竖屏自适应（左侧图标栏自动变为精巧横向毛玻璃胶囊条） ==================== */
+/* ==================== 手机端竖屏深度自适应优化（消除顶栏竖排折行、拓宽底部输入框、精简双层导航） ==================== */
 @media (max-width: 720px) {
   .app-shell {
     padding: 0;
   }
 
   .landing-panel {
-    padding: 12px;
+    padding: 10px 12px;
+  }
+
+  .sanctuary-card {
+    padding: 18px 16px 14px;
+    border-radius: 22px;
   }
 
   .chat-panel {
@@ -2761,44 +2774,256 @@ body {
     gap: 0;
   }
 
+  /* 1. 手机端顶部功能轨：隐藏重复 Logo（下方顶栏已有房间印章），10 枚功能键均匀舒展排布 */
   .chat-left-rail {
     width: 100%;
-    height: 48px;
+    height: 44px;
     border-radius: 0;
     border: none;
     border-bottom: 1px solid var(--glass-line);
-    padding: 0 12px;
+    padding: 0 8px;
     flex-direction: row;
+    align-items: center;
     justify-content: space-between;
+    gap: 2px;
   }
 
   .rail-brand {
-    width: 30px;
-    height: 30px;
+    display: none;
   }
 
   .rail-nav-group,
   .rail-bottom-group {
     flex-direction: row;
-    gap: 4px;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .rail-nav-group {
+    flex: 1;
+    justify-content: space-around;
+  }
+
+  .rail-bottom-group {
+    padding-left: 4px;
+    border-left: 1px solid var(--glass-line);
+    gap: 3px;
   }
 
   .rail-icon-btn {
-    width: 32px;
-    height: 32px;
+    width: 31px;
+    height: 31px;
+  }
+
+  .rail-icon-btn svg {
+    width: 16px;
+    height: 16px;
   }
 
   .rail-icon-btn[data-tooltip]::after {
     display: none;
   }
 
+  /* 2. 手机端房间标题顶栏：彻底杜绝「眠/雪」「换/色」「知雨·暗/语长椅」竖向挤压折行 */
+  .chat-topbar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .topbar-identity {
+    flex: 1;
+    min-width: 0;
+    gap: 9px;
+  }
+
+  .room-avatar-orb {
+    width: 34px;
+    height: 34px;
+    font-size: 14px;
+  }
+
+  .room-title-stack {
+    flex: 1;
+    min-width: 0;
+    gap: 2px;
+  }
+
+  .room-title-line {
+    flex-wrap: nowrap;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .room-display-title {
+    font-size: 14px;
+    max-width: 118px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .self-alias-btn,
+  .bubble-palette-btn {
+    padding: 2px 7px;
+    font-size: 11px;
+    gap: 3px;
+  }
+
+  .connection-badge {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-quick-icons {
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  /* 手机端顶栏隐藏重复的下拉即焚胶囊（上方图标栏已有带角标的一键弹出式即焚菜单） */
+  .burn-timer-capsule {
+    display: none;
+  }
+
+  .header-feather-btn {
+    width: 30px;
+    height: 30px;
+  }
+
+  .header-feather-btn svg {
+    width: 15.5px;
+    height: 15.5px;
+  }
+
+  /* 3. 手机端密函与白噪音抽屉紧凑化 */
+  .invite-bar {
+    padding: 8px 12px;
+  }
+
+  .invite-url-row {
+    gap: 5px;
+  }
+
+  .invite-input-capsule {
+    min-width: 140px;
+    height: 30px;
+  }
+
+  .copy-link-btn,
+  .glass-secondary-btn,
+  .max-peers-control {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .bench-chime-row {
+    gap: 6px;
+  }
+
+  .soundscape-bar {
+    width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+
+  .soundscape-chip,
+  .soundscape-label {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  /* 4. 手机端消息流与气泡宽度优化 */
   .chat-main-stage {
     border-radius: 0;
     border: none;
   }
 
+  .message-list {
+    padding: 12px 12px 10px;
+    gap: 11px;
+  }
+
   .msg-row {
-    max-width: 86%;
+    max-width: 88%;
+  }
+
+  .msg-bubble {
+    padding: 9px 13px;
+    border-radius: 17px;
+  }
+
+  .msg-text {
+    font-size: 14.5px;
+    line-height: 1.65;
+  }
+
+  .msg-image,
+  .msg-video {
+    max-width: min(240px, 68vw);
+    max-height: 230px;
+  }
+
+  /* 5. 手机端底部输入坞：采用上下双层布局，上层全宽输入框 + 表情 + 发送，下层 5 枚多媒体工具均匀分布 */
+  .chat-composer {
+    padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    gap: 5px;
+  }
+
+  .composer-row {
+    flex-wrap: wrap;
+    border-radius: 20px;
+    padding: 6px 8px 5px 10px;
+    gap: 4px 6px;
+  }
+
+  .message-input-wrap {
+    order: 1;
+    flex: 1 1 calc(100% - 48px);
+    min-width: 0;
+    border-left: none;
+    padding-left: 2px;
+  }
+
+  .message-input {
+    font-size: 14.5px;
+    padding: 4px 0;
+  }
+
+  .send-pill-btn {
+    order: 2;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+  }
+
+  .composer-tools-dock {
+    order: 3;
+    width: 100%;
+    justify-content: space-around;
+    padding-top: 4px;
+    border-top: 1px solid var(--glass-line);
+    gap: 4px;
+  }
+
+  .tool-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  /* 6. 手机端「?」提示框防溢出视口 */
+  .help-tip-badge[data-tip]::after {
+    left: auto;
+    right: -10px;
+    transform: translateY(4px);
+    max-width: min(220px, 78vw);
+  }
+
+  .help-tip-badge:hover[data-tip]::after,
+  .help-tip-badge:focus[data-tip]::after {
+    transform: translateY(0);
   }
 }
 
@@ -2961,9 +3186,9 @@ body {
 
 @media (max-width: 720px) {
   .rail-burn-popover {
-    left: 0;
+    left: 50%;
     top: calc(100% + 8px);
-    transform: none;
+    transform: translateX(-50%);
   }
 }
 
