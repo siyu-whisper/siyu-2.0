@@ -1,0 +1,112 @@
+name: Deploy Siyu 2.0 to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17 for Android APK build
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build web bundle for Android APK
+        env:
+          VITE_BASE_PATH: ./
+        run: npx vite build --outDir android/app/src/main/assets/www
+
+      - name: Compile and sign Android APK (siyu-2.0-android.apk)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS="$(ls -d "$SDK_ROOT/build-tools/"* | sort -V | tail -n 1)"
+          PLATFORM_JAR="$(ls "$SDK_ROOT/platforms/"*/android.jar | sort -V | tail -n 1)"
+
+          rm -rf build-apk release
+          mkdir -p build-apk/gen build-apk/classes build-apk/dex release
+
+          "$BUILD_TOOLS/aapt2" compile --dir android/app/src/main/res -o build-apk/res.zip
+
+          "$BUILD_TOOLS/aapt2" link \
+            -o build-apk/unaligned.apk \
+            -I "$PLATFORM_JAR" \
+            --manifest android/app/src/main/AndroidManifest.xml \
+            -A android/app/src/main/assets \
+            --java build-apk/gen \
+            --auto-add-overlay \
+            build-apk/res.zip
+
+          javac --release 11 \
+            -cp "$PLATFORM_JAR" \
+            -d build-apk/classes \
+            $(find android/app/src/main/java build-apk/gen -name "*.java")
+
+          "$BUILD_TOOLS/d8" \
+            --lib "$PLATFORM_JAR" \
+            --min-api 24 \
+            --output build-apk/dex \
+            $(find build-apk/classes -name "*.class")
+
+          (cd build-apk/dex && zip -uj ../unaligned.apk classes.dex)
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 build-apk/unaligned.apk build-apk/aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore build-apk/siyu2-release.jks \
+            -alias siyu2 \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass siyu2026 \
+            -keypass siyu2026 \
+            -dname "CN=Siyu 2.0 Qichi Pavilion, OU=ZeroKnowledge, O=Siyu, L=Suzhou, S=Jiangsu, C=CN"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks build-apk/siyu2-release.jks \
+            --ks-key-alias siyu2 \
+            --ks-pass pass:siyu2026 \
+            --key-pass pass:siyu2026 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --out release/siyu-2.0-android.apk \
+            build-apk/aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose release/siyu-2.0-android.apk
+
+      - name: Build static site
+        env:
+          VITE_BASE_PATH: /${{ github.event.repository.name }}/
+        run: |
+          npm run build
+          cp release/siyu-2.0-android.apk dist/siyu-2.0-android.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: siyu-2.0-android-apk
+          path: release/siyu-2.0-android.apk
+
+      - name: Deploy dist/ to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist

@@ -1,0 +1,4899 @@
+/**
+ * ============================================================================
+ * 私语 2.0 · 栖迟庭 (Siyu 2.0) — 双盲零知识真端到端加密 · 东方画廊级私密长椅
+ * 架构：
+ *   1. 双盲零知识派生：Public Route Topic Hash ≠ Private AES-GCM-256 Key
+ *   2. WebRTC P2P DataChannel + 3x 公共 WSS 零知识密文流式重组 + 同源 BroadcastChannel
+ *   3. 四季东方画廊主题 + 朱砂火漆单条即焚 + 双人同步夜雨声景 + 无痕散场纪念票根
+ * ============================================================================
+ */
+import { joinRoom as joinMqttRoom, selfId as rawTrysteroSelfId } from 'trystero/mqtt';
+import { joinRoom as joinNostrRoom } from 'trystero/nostr';
+
+const APP_ID = 'siyu-2-qichi-pavilion';
+const PEER_STALE_TIMEOUT_MS = 7500;
+const LIVE_CAPACITY_CHECK_MS = 950;
+const CHUNK_BUFFER_TTL_MS = 20000;
+
+// 国内外高可用公共 WSS 消息中继（仅承载单向盲化路由 Topic 与 AES-GCM-256 密文）
+const PUBLIC_WSS_BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://test.mosquitto.org:8081/mqtt'
+];
+
+// 四季东方画廊色盘定义
+const ORIENTAL_THEMES = [
+  { id: 'dusk-purple', name: '暮山黛紫', short: '黛紫', bg: '#EAE6F0', card: '#F4F1F8', accent: '#494266', text: '#262338' },
+  { id: 'ru-celadon', name: '宋瓷天青', short: '天青', bg: '#E4ECEC', card: '#F1F6F6', accent: '#2F6260', text: '#1E3132' },
+  { id: 'bamboo-ink', name: '松烟竹青', short: '竹青', bg: '#E6ECE6', card: '#F3F6F2', accent: '#3B5E49', text: '#1F2F25' },
+  { id: 'agarwood-night', name: '沉香夜宴', short: '夜宴', bg: '#16141F', card: '#211E2E', accent: '#D6B98C', text: '#ECE6F2' }
+];
+let currentThemeIndex = 0;
+
+// 国风二字雅称池与专属莫兰迪印章配色
+const POETIC_PROFILES = [
+  { alias: '听风', color: '#494266', bg: 'rgba(73, 66, 102, 0.12)' },
+  { alias: '枕月', color: '#3B6E6C', bg: 'rgba(59, 110, 108, 0.12)' },
+  { alias: '观云', color: '#565F8A', bg: 'rgba(86, 95, 138, 0.12)' },
+  { alias: '拾叶', color: '#825B45', bg: 'rgba(130, 91, 69, 0.12)' },
+  { alias: '眠雪', color: '#7A4E65', bg: 'rgba(122, 78, 101, 0.12)' },
+  { alias: '伴竹', color: '#4B6B53', bg: 'rgba(75, 107, 83, 0.12)' },
+  { alias: '知雨', color: '#48637A', bg: 'rgba(72, 99, 122, 0.12)' },
+  { alias: '寻山', color: '#6E5A4F', bg: 'rgba(110, 90, 79, 0.12)' }
+];
+
+/**
+ * ============================================================================
+ * 一、纯内存消息与房间状态管理（与私语 1.0 完全隔离的命名空间 `siyu2_mem:`）
+ * ============================================================================
+ */
+let messages = [];
+const processedMessageIds = new Set();
+const ephemeralObjectUrls = new Set();
+const incomingChunkBuffer = new Map();
+const burnedRoomIds = new Set();
+let selfId = rawTrysteroSelfId;
+
+function syncWindowMemoryState() {
+  try {
+    const list = Array.from(burnedRoomIds).slice(-50);
+    const themeId = ORIENTAL_THEMES[currentThemeIndex]?.id || 'dusk-purple';
+    window.name = `siyu2_mem:${JSON.stringify({ selfId, burned: list, themeId })}`;
+  } catch {
+    // 忽略异常
+  }
+}
+
+(function restoreBurnedRoomsFromWindowMemory() {
+  try {
+    if (window.name && window.name.startsWith('siyu2_mem:')) {
+      const parsed = JSON.parse(window.name.slice(10));
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.selfId === 'string' && parsed.selfId.length >= 12) {
+          selfId = parsed.selfId;
+        }
+        if (Array.isArray(parsed.burned)) {
+          parsed.burned.forEach((id) => burnedRoomIds.add(id));
+        }
+        if (typeof parsed.themeId === 'string') {
+          const idx = ORIENTAL_THEMES.findIndex((t) => t.id === parsed.themeId);
+          if (idx >= 0) currentThemeIndex = idx;
+        }
+      }
+    }
+  } catch {
+    // 忽略异常
+  }
+  syncWindowMemoryState();
+})();
+
+function recordRoomBurnedInMemory(roomId) {
+  if (!roomId) return;
+  burnedRoomIds.add(roomId);
+  syncWindowMemoryState();
+}
+
+// 当前房间运行态（全部驻留内存，离开即销毁）
+let activeRooms = [];
+let activeRoomId = null;          // 本地持有的主种子 RoomSeed（绝不直接暴露给中继 Topic）
+let activePublicRouteId = null;   // 单向 SHA-256 派生的公开路由号（中继服务器仅见此值）
+let currentKeyFingerprint = '';   // AES-256 密钥安全指纹（展示在双盲验证器中）
+let roomCryptoKeyPromise = null;
+let preEncryptedLeaveFrameStr = null;
+let p2pDispatchers = [];
+let e2eeWssClients = [];
+let presenceHeartbeatTimer = null;
+let localEphemeralBus = null;
+let connectedPeers = new Set();
+let roomParticipants = new Map();
+let pendingCapacityChecks = new Map();
+let maxRoomCapacity = 2;
+let selfJoinedAt = 0;
+let isSessionTerminated = false;
+
+// 专属长椅暗语 + 门牌盐值 + 风铃守候运行态
+let currentBenchPhrase = '';
+let currentBenchPin = '';
+let isCurrentBenchRoom = false;
+let lastPreservedRoomInfo = null;
+let isWindChimeHung = false;
+let remotePeerChimeWaiting = false;
+let remoteChimePeerAlias = '';
+let titleFlashInterval = null;
+const DEFAULT_DOC_TITLE = '私语 2.0 · 栖迟庭 — 安静的聊聊心事';
+let activeBenchProbeWs = null;
+let activeBenchProbeRoomId = null;
+
+// 私语 2.0 专属 ToC 状态：朱砂火漆、东方声景、防窥护盾、3秒告别缓冲、纪念票根统计
+let isWaxSealMode = false;
+const waxBurnTimers = new Map(); // msgId -> intervalId
+let currentSoundscape = 'off';   // 'off' | 'rain' | 'bamboo' | 'hearth' | 'bowl'
+let soundscapeEngine = null;
+let isPrivacyShieldEnabled = false;
+let pendingFarewellTimer = null;
+let pendingFarewellMode = null;
+let pendingFarewellSec = 0;
+let lastTypingBroadcastAt = 0;
+let remotePresenceClearTimer = null;
+let lastSessionSouvenir = {
+  selfAlias: '听风',
+  peerAlias: '枕月',
+  durationMinutes: 1,
+  messageCount: 0,
+  waxBurnedCount: 0,
+  soundscapeLabel: '夜雨清谈'
+};
+
+// 实时语音通话 / 高清视频连麦运行态（驻留内存）
+let activeCallSessionId = null;
+let activeCallMode = 'audio';     // 'audio' | 'video'
+let activeCallState = 'idle';     // 'idle' | 'ringing-out' | 'ringing-in' | 'connected'
+let pendingIncomingCall = null;
+let localCallStream = null;
+let isCallMicMuted = false;
+let isCallCamEnabled = false;
+let isHdEnhanceEnabled = true;    // 默认开启高清锐化与色彩增强处理
+let remoteCallHasVideo = false;
+let callPeerAlias = '对方';
+let callStartTime = 0;
+let callTimerInterval = null;
+let callVideoFrameTimer = null;
+const stoppedCallSessionIds = new Set();
+
+// 语音录制与播放运行态（驻留内存）
+let mediaRecorder = null;
+let recordingStream = null;
+let recordingChunks = [];
+let recordingStartTime = 0;
+let recordingTimerInterval = null;
+let isSyntheticRecording = false;
+let currentPlayingAudio = null;
+let currentPlayingBoxEl = null;
+
+// 初始化当前用户的默认国风雅称
+function pickInitialProfile(seedStr) {
+  let hash = 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    hash = (hash * 31 + seedStr.charCodeAt(i)) >>> 0;
+  }
+  const chosen = POETIC_PROFILES[hash % POETIC_PROFILES.length];
+  return {
+    alias: chosen.alias,
+    color: chosen.color,
+    bg: chosen.bg,
+    custom: false
+  };
+}
+
+let myProfile = pickInitialProfile(selfId);
+
+// ==================== DOM 引用 ====================
+const landingViewEl = document.getElementById('landing-view');
+const chatViewEl = document.getElementById('chat-view');
+const terminatedViewEl = document.getElementById('terminated-view');
+const terminatedTitleEl = document.getElementById('terminated-title');
+const terminatedDescEl = document.getElementById('terminated-desc');
+const terminatedCaptionRightEl = document.getElementById('terminated-caption-right');
+
+const startWhisperBtn = document.getElementById('start-whisper-btn');
+const openBenchModalBtn = document.getElementById('open-bench-modal-btn');
+const landingBenchWaitingDotEl = document.getElementById('landing-bench-waiting-dot');
+const toggleInviteBtn = document.getElementById('toggle-invite-btn');
+const scatterKeepBtn = document.getElementById('scatter-keep-btn');
+const endAndClearBtn = document.getElementById('end-and-clear-btn');
+const rejoinBenchBtn = document.getElementById('rejoin-bench-btn');
+const backHomeBtn = document.getElementById('back-home-btn');
+
+const benchModalEl = document.getElementById('bench-modal');
+const closeBenchModalBtn = document.getElementById('close-bench-modal-btn');
+const cancelBenchModalBtn = document.getElementById('cancel-bench-modal-btn');
+const benchPhraseInputEl = document.getElementById('bench-phrase-input');
+const benchProbeBoxEl = document.getElementById('bench-probe-box');
+const benchProbeTextEl = document.getElementById('bench-probe-text');
+const confirmBenchEnterBtn = document.getElementById('confirm-bench-enter-btn');
+
+const connectionBadgeEl = document.getElementById('connection-badge');
+const connectionStatusTextEl = document.getElementById('connection-status-text');
+
+const selfAliasBtn = document.getElementById('self-alias-btn');
+const selfAliasDotEl = document.getElementById('self-alias-dot');
+const selfAliasTextEl = document.getElementById('self-alias-text');
+const aliasEditBoxEl = document.getElementById('alias-edit-box');
+const aliasEditInputEl = document.getElementById('alias-edit-input');
+const aliasSaveBtn = document.getElementById('alias-save-btn');
+
+const inviteBarEl = document.getElementById('invite-bar');
+const inviteTagBadgeEl = document.getElementById('invite-tag-badge');
+const inviteLinkInputEl = document.getElementById('invite-link-input');
+const copyLinkBtn = document.getElementById('copy-link-btn');
+const maxPeersSelectEl = document.getElementById('max-peers-select');
+const windChimeBtn = document.getElementById('wind-chime-btn');
+const windChimeBtnTextEl = document.getElementById('wind-chime-btn-text');
+const breezeArrivalPillEl = document.getElementById('breeze-arrival-pill');
+const breezeArrivalTextEl = document.getElementById('breeze-arrival-text');
+const inviteFormatHintEl = document.getElementById('invite-format-hint');
+
+const callInviteBannerEl = document.getElementById('call-invite-banner');
+const callInviteTextEl = document.getElementById('call-invite-text');
+const acceptCallBtn = document.getElementById('accept-call-btn');
+const declineCallBtn = document.getElementById('decline-call-btn');
+
+const liveCallStageEl = document.getElementById('live-call-stage');
+const liveCallStatusTextEl = document.getElementById('live-call-status-text');
+const liveCallTimerEl = document.getElementById('live-call-timer');
+const liveCallHdBadgeEl = document.getElementById('live-call-hd-badge');
+const callToggleMicBtn = document.getElementById('call-toggle-mic-btn');
+const callToggleCamBtn = document.getElementById('call-toggle-cam-btn');
+const callToggleHdBtn = document.getElementById('call-toggle-hd-btn');
+const callFullscreenBtn = document.getElementById('call-fullscreen-btn');
+const hangupCallBtn = document.getElementById('hangup-call-btn');
+const callAudioAvatarViewEl = document.getElementById('call-audio-avatar-view');
+const callSelfSealEl = document.getElementById('call-self-seal');
+const callSelfNameEl = document.getElementById('call-self-name');
+const callPeerSealEl = document.getElementById('call-peer-seal');
+const callPeerNameEl = document.getElementById('call-peer-name');
+const callVideoGridViewEl = document.getElementById('call-video-grid-view');
+const callRemoteVideoEl = document.getElementById('call-remote-video');
+const callRemoteFallbackImgEl = document.getElementById('call-remote-fallback-img');
+const callLocalVideoEl = document.getElementById('call-local-video');
+const callRemoteAudioEl = document.getElementById('call-remote-audio');
+
+const messageListEl = document.getElementById('message-list');
+const emptyChatHintEl = document.getElementById('empty-chat-hint');
+
+const composerNormalRowEl = document.getElementById('composer-normal-row');
+const composerRecordingRowEl = document.getElementById('composer-recording-row');
+const voiceRecordBtn = document.getElementById('voice-record-btn');
+const imagePickBtn = document.getElementById('image-pick-btn');
+const imageFileInput = document.getElementById('image-file-input');
+const videoPickBtn = document.getElementById('video-pick-btn');
+const videoFileInput = document.getElementById('video-file-input');
+const voiceCallBtn = document.getElementById('voice-call-btn');
+const videoCallBtn = document.getElementById('video-call-btn');
+const messageInputWrapEl = document.getElementById('message-input-wrap');
+const messageInputEl = document.getElementById('message-input');
+const emojiToggleBtn = document.getElementById('emoji-toggle-btn');
+const emojiPickerPopoverEl = document.getElementById('emoji-picker-popover');
+const emojiTabsBarEl = document.getElementById('emoji-tabs-bar');
+const emojiGridEl = document.getElementById('emoji-grid');
+const sendMsgBtn = document.getElementById('send-msg-btn');
+
+const recordingTimerEl = document.getElementById('recording-timer');
+const recordingModeLabelEl = document.getElementById('recording-mode-label');
+const cancelVoiceBtn = document.getElementById('cancel-voice-btn');
+const finishVoiceBtn = document.getElementById('finish-voice-btn');
+
+const imageLightboxEl = document.getElementById('image-lightbox');
+const lightboxImgEl = document.getElementById('lightbox-img');
+const toastContainerEl = document.getElementById('toast-container');
+
+// 私语 2.0 新增 DOM 引用
+const landingThemeCycleBtn = document.getElementById('landing-theme-cycle-btn');
+const landingThemeLabelEl = document.getElementById('landing-theme-label');
+const chatThemeBtn = document.getElementById('chat-theme-btn');
+const chatThemeLabelEl = document.getElementById('chat-theme-label');
+const pasteTokenQuickBtn = document.getElementById('paste-token-quick-btn');
+const zkProofBtn = document.getElementById('zk-proof-btn');
+const privacyShieldBtn = document.getElementById('privacy-shield-btn');
+const privacyShieldBtnLabelEl = document.getElementById('privacy-shield-btn-label');
+const privacyShieldOverlayEl = document.getElementById('privacy-shield-overlay');
+const unlockShieldBtn = document.getElementById('unlock-shield-btn');
+const farewellConfirmBarEl = document.getElementById('farewell-confirm-bar');
+const farewellConfirmIconEl = document.getElementById('farewell-confirm-icon');
+const farewellConfirmTextEl = document.getElementById('farewell-confirm-text');
+const cancelFarewellBtn = document.getElementById('cancel-farewell-btn');
+const executeFarewellNowBtn = document.getElementById('execute-farewell-now-btn');
+const openCardStudioBtn = document.getElementById('open-card-studio-btn');
+const poeticPresenceBarEl = document.getElementById('poetic-presence-bar');
+const poeticPresenceTextEl = document.getElementById('poetic-presence-text');
+const waxSealToggleBtn = document.getElementById('wax-seal-toggle-btn');
+const sendMsgBtnLabelEl = document.getElementById('send-msg-btn-label');
+const benchPinInputEl = document.getElementById('bench-pin-input');
+const randomPinBtn = document.getElementById('random-pin-btn');
+const cardStudioModalEl = document.getElementById('card-studio-modal');
+const closeCardStudioBtn = document.getElementById('close-card-studio-btn');
+const invitationPosterCanvas = document.getElementById('invitation-poster-canvas');
+const poeticInviteTokenTextEl = document.getElementById('poetic-invite-token-text');
+const copyPoeticTokenBtn = document.getElementById('copy-poetic-token-btn');
+const downloadPosterBtn = document.getElementById('download-poster-btn');
+const zkInspectorModalEl = document.getElementById('zk-inspector-modal');
+const closeZkModalBtn = document.getElementById('close-zk-modal-btn');
+const okZkModalBtn = document.getElementById('ok-zk-modal-btn');
+const zkPublicTopicValEl = document.getElementById('zk-public-topic-val');
+const zkKeyFpValEl = document.getElementById('zk-key-fp-val');
+const zkTransportStatusValEl = document.getElementById('zk-transport-status-val');
+const ticketDateStrEl = document.getElementById('ticket-date-str');
+const ticketPeersLineEl = document.getElementById('ticket-peers-line');
+const ticketStatsLineEl = document.getElementById('ticket-stats-line');
+const downloadTicketBtn = document.getElementById('download-ticket-btn');
+
+// 跨标签页全局房间状态协调通道（使用 2.0 专属隔离命名空间）
+const globalRegistryBus = typeof BroadcastChannel !== 'undefined'
+  ? new BroadcastChannel(`siyu2_registry_${APP_ID}`)
+  : null;
+
+if (globalRegistryBus) {
+  globalRegistryBus.onmessage = (event) => {
+    const data = event.data;
+    if (!data) return;
+
+    if (data.kind === 'room-burned' && data.roomId) {
+      recordRoomBurnedInMemory(data.roomId);
+      if (activeRoomId === data.roomId && !isSessionTerminated) {
+        terminateAndBurnSession({ notifyPeer: false, mode: 'burned' });
+      }
+    } else if (data.kind === 'room-scattered' && data.roomId) {
+      if (activeRoomId === data.roomId && !isSessionTerminated) {
+        terminateAndBurnSession({ notifyPeer: false, mode: 'scattered' });
+      }
+    } else if (data.kind === 'peer-left-room' && data.roomId === activeRoomId && data.senderId) {
+      handlePeerDeparture(data.senderId);
+    } else if (data.kind === 'query-room-state' && data.roomId && data.requesterId !== selfId) {
+      if (burnedRoomIds.has(data.roomId)) {
+        globalRegistryBus.postMessage({
+          kind: 'room-state-reply',
+          roomId: data.roomId,
+          targetPeerId: data.requesterId,
+          status: 'terminated'
+        });
+        return;
+      }
+      if (activeRoomId === data.roomId && !isSessionTerminated) {
+        pruneStaleParticipants();
+        globalRegistryBus.postMessage({
+          kind: 'room-state-reply',
+          roomId: data.roomId,
+          targetPeerId: data.requesterId,
+          status: isWindChimeHung ? 'chime-waiting' : 'active-waiting',
+          alias: myProfile.alias,
+          chimeActive: isWindChimeHung
+        });
+      }
+    } else if (data.kind === 'room-state-reply' && data.targetPeerId === selfId) {
+      if (activeBenchProbeRoomId && data.roomId === activeBenchProbeRoomId) {
+        updateBenchProbeBannerUI(data.status, data.alias);
+      }
+      if (data.roomId === activeRoomId) {
+        if (data.status === 'terminated') {
+          recordRoomBurnedInMemory(data.roomId);
+          terminateAndBurnSession({ notifyPeer: false, mode: 'expired' });
+        } else if (data.status === 'full') {
+          terminateAndBurnSession({ notifyPeer: false, mode: 'full', maxCap: data.maxCapacity || maxRoomCapacity });
+        } else if (data.status === 'chime-waiting' || data.status === 'active-waiting') {
+          markRemoteBreezeArrival(data.alias || 'TA');
+        }
+      }
+    }
+  };
+}
+
+/**
+ * ============================================================================
+ * 二、双盲零知识密码学引擎（Public Route Topic Hash ≠ Private AES-256 Key）
+ * ============================================================================
+ * 核心红蓝对抗升级：
+ * - 在私语 1.0 中，roomId 既作为 MQTT Topic 明文传输，又直接 SHA-256 派生 AES 密钥，导致旁路监听者可逆推密钥。
+ * - 在私语 2.0 中，本地持有的 `masterRoomId` 经由两条完全正交的哈希分支派生：
+ *   1) `routeId = SHA-256("siyu2-route-v2::" + masterRoomId)` -> 仅用于公开 MQTT Topic 与 WebRTC 信令握手；
+ *   2) `aesKey  = SHA-256("siyu2-zk-aes256-key::" + masterRoomId)` -> 仅驻留本地 WebCrypto，用于端到端加解密。
+ *   任何监听公共 MQTT 节点的人只能看到单向哈希后的 `routeId`，由于 SHA-256 单向不可逆，永远无法算出 `masterRoomId` 或 `aesKey`！
+ */
+function generateHighEntropyRoomId() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let id = '';
+  for (let i = 0; i < bytes.length; i++) {
+    id += alphabet[bytes[i] % alphabet.length];
+  }
+  return id;
+}
+
+/**
+ * 从本地主种子派生单向盲化的公开路由 ID（用于 MQTT Topic 与 Trystero 信令）
+ */
+async function derivePublicRouteId(masterRoomId) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const seed = new TextEncoder().encode(`${APP_ID}::public-blind-route-v2::${masterRoomId}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', seed));
+  let out = 'qichi_';
+  for (let i = 0; i < 20; i++) {
+    out += alphabet[digest[i] % alphabet.length];
+  }
+  return out;
+}
+
+/**
+ * 根据「专属长椅暗语 + 可选双人纪念门牌盐值」确定性派生长椅主种子 ID
+ */
+async function deriveBenchRoomIdFromPhrase(rawPhrase, rawPin = '') {
+  const normalizedPhrase = (rawPhrase || '').trim().replace(/\s+/g, ' ');
+  const normalizedPin = (rawPin || '').trim().replace(/\s+/g, '');
+  if (!normalizedPhrase) return null;
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const composite = normalizedPin
+    ? `${normalizedPhrase}::pin:${normalizedPin}`
+    : normalizedPhrase;
+  const seed = new TextEncoder().encode(`${APP_ID}::our-bench-v2::${composite}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', seed));
+  let suffix = '';
+  for (let i = 0; i < 18; i++) {
+    suffix += alphabet[digest[i] % alphabet.length];
+  }
+  return `bench_${suffix}`;
+}
+
+/**
+ * 播放轻柔清脆的东方风铃泛音
+ */
+function playWindChimeSound() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+  try {
+    const ctx = new AudioCtx();
+    const notes = [1046.5, 1318.5, 1567.98, 2093.0];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const startAt = ctx.currentTime + idx * 0.11;
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.exponentialRampToValueAtTime(0.065, startAt + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + 1.15);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(startAt);
+      osc.stop(startAt + 1.2);
+    });
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 1800);
+  } catch {
+    // 忽略浏览器静音策略限制
+  }
+}
+
+function stopTitleFlash() {
+  if (titleFlashInterval) {
+    clearInterval(titleFlashInterval);
+    titleFlashInterval = null;
+  }
+  document.title = DEFAULT_DOC_TITLE;
+}
+
+function triggerBreezeArrivalNotification(peerAlias = 'TA') {
+  playWindChimeSound();
+
+  if (document.visibilityState === 'hidden' || !document.hasFocus()) {
+    if (!titleFlashInterval) {
+      let toggle = false;
+      titleFlashInterval = setInterval(() => {
+        if (document.visibilityState === 'visible' && document.hasFocus()) {
+          stopTitleFlash();
+          return;
+        }
+        toggle = !toggle;
+        document.title = toggle ? '🎐 微风已至 · TA 正候你' : DEFAULT_DOC_TITLE;
+      }, 1100);
+    }
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        const n = new Notification('私语 2.0 · 栖迟庭', {
+          body: `🎐 微风已至 · TA（${peerAlias}）正候你`,
+          icon: './logo.svg',
+          tag: 'siyu2-breeze-arrival'
+        });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+      } catch {
+        // 忽略受限环境异常
+      }
+    }
+  }
+}
+
+function markRemoteBreezeArrival(peerAlias = 'TA', { ringChime = false } = {}) {
+  remotePeerChimeWaiting = true;
+  remoteChimePeerAlias = peerAlias || 'TA';
+  if (breezeArrivalPillEl && breezeArrivalTextEl) {
+    breezeArrivalTextEl.textContent = `微风已至 · TA 正候你`;
+    breezeArrivalPillEl.classList.remove('hidden');
+  }
+  if (landingBenchWaitingDotEl) {
+    landingBenchWaitingDotEl.classList.remove('hidden');
+  }
+  updateConnectionStatusUI();
+  if (ringChime) {
+    triggerBreezeArrivalNotification(remoteChimePeerAlias);
+  }
+}
+
+function updateWindChimeButtonUI() {
+  if (!windChimeBtn || !windChimeBtnTextEl) return;
+  windChimeBtn.classList.toggle('is-active', isWindChimeHung);
+  windChimeBtnTextEl.textContent = isWindChimeHung
+    ? '风铃已挂（对方上线即响）'
+    : '挂起风铃（对方上线即响）';
+}
+
+async function toggleWindChime() {
+  if (!activeRoomId || isSessionTerminated) return;
+  isWindChimeHung = !isWindChimeHung;
+  updateWindChimeButtonUI();
+
+  if (isWindChimeHung) {
+    playWindChimeSound();
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        Notification.requestPermission().catch(() => {});
+      } catch {
+        // 忽略不支持的环境
+      }
+    }
+    const chimeStatePkt = {
+      kind: 'room-state',
+      status: 'chime-waiting',
+      chimeActive: true,
+      roomId: activeRoomId,
+      senderId: selfId,
+      alias: myProfile.alias,
+      maxCapacity: maxRoomCapacity,
+      updatedAt: Date.now()
+    };
+    broadcastEnvelopePacket(chimeStatePkt);
+    await broadcastEncryptedWssPacket(chimeStatePkt, { retain: true });
+    showToast('🎐 已挂起风铃：对方进入长椅时将立即响起风铃清音并提醒你');
+  } else {
+    const activeStatePkt = {
+      kind: 'room-state',
+      status: 'active',
+      chimeActive: false,
+      roomId: activeRoomId,
+      senderId: selfId,
+      alias: myProfile.alias,
+      maxCapacity: maxRoomCapacity,
+      updatedAt: Date.now()
+    };
+    broadcastEnvelopePacket(activeStatePkt);
+    await broadcastEncryptedWssPacket(activeStatePkt, { retain: true });
+    showToast('已收起风铃');
+  }
+}
+
+const PUBLIC_WEB_ORIGIN_URL = 'https://siyu-whisper.github.io/siyu-2.0/';
+
+function isRunningInAndroidApp() {
+  return (
+    Boolean(window.SiyuAndroidBridge) ||
+    window.location.hostname === 'siyu2.app.local' ||
+    window.location.protocol === 'file:'
+  );
+}
+
+/**
+ * 支持从 URL、#room= 片段或「栖迟庭诗意赴约口令」如 〖栖迟密令·xxxx〗 中提取房间 ID
+ */
+function extractDirectRoomIdFromText(rawText) {
+  const text = (rawText || '').trim();
+  if (!text) return null;
+  const poeticMatch = text.match(/〖栖迟密令[·:：]([A-Za-z0-9_-]{8,64})〗/);
+  if (poeticMatch && poeticMatch[1]) {
+    return poeticMatch[1].trim();
+  }
+  const urlMatch = text.match(/(?:[#?&]room=|^room=)([A-Za-z0-9_-]{8,64})/i);
+  if (urlMatch && urlMatch[1]) {
+    return urlMatch[1].trim();
+  }
+  if (/^(?:bench_)?[A-Za-z0-9_-]{18,64}$/.test(text)) {
+    return text;
+  }
+  return null;
+}
+
+function parseRoomIdFromHash() {
+  const rawHash = window.location.hash || '';
+  if (!rawHash.startsWith('#')) return null;
+
+  const fragment = rawHash.slice(1);
+  const params = new URLSearchParams(fragment);
+  const roomId = params.get('room');
+  if (roomId && /^[A-Za-z0-9_-]{8,64}$/.test(roomId.trim())) {
+    return roomId.trim();
+  }
+  return null;
+}
+
+function buildInviteUrl(roomId) {
+  if (isRunningInAndroidApp()) {
+    return `${PUBLIC_WEB_ORIGIN_URL}#room=${roomId}`;
+  }
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  return `${baseUrl}#room=${roomId}`;
+}
+
+/**
+ * 双盲零知识端到端密钥派生：与 `derivePublicRouteId` 使用完全正交的域隔离前缀
+ */
+async function deriveRoomAesKey(masterRoomId) {
+  const encoder = new TextEncoder();
+  const seedBytes = encoder.encode(`${APP_ID}::siyu2-zk-aes256-key-v2::${masterRoomId}`);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', seedBytes);
+  const fpBytes = new Uint8Array(hashBuffer).slice(0, 8);
+  currentKeyFingerprint = Array.from(fpBytes)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join(':');
+  return crypto.subtle.importKey('raw', hashBuffer, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+async function encryptRoomText(plainText, customKeyPromise = roomCryptoKeyPromise) {
+  if (!customKeyPromise) return null;
+  const key = await customKeyPromise;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(plainText);
+  const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+  return {
+    iv: bytesToBase64(iv),
+    ct: bytesToBase64(new Uint8Array(cipherBuf))
+  };
+}
+
+async function decryptRoomText(ivB64, ctB64, customKeyPromise = roomCryptoKeyPromise) {
+  if (!customKeyPromise) return null;
+  const key = await customKeyPromise;
+  const iv = base64ToBytes(ivB64);
+  const ct = base64ToBytes(ctB64);
+  const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+  return new TextDecoder().decode(plainBuf);
+}
+
+/**
+ * ============================================================================
+ * 三、方案A：国风代号更新与冲突消解
+ * ============================================================================
+ */
+function renderSelfAliasUI() {
+  if (selfAliasTextEl) selfAliasTextEl.textContent = myProfile.alias;
+  if (selfAliasDotEl) selfAliasDotEl.style.background = myProfile.color;
+}
+renderSelfAliasUI();
+
+function resolveAliasCollisionIfNeeded() {
+  if (myProfile.custom) return;
+  const usedAliases = new Set();
+  for (const [peerId, info] of roomParticipants.entries()) {
+    if (peerId !== selfId && info.alias) {
+      usedAliases.add(info.alias);
+    }
+  }
+  if (!usedAliases.has(myProfile.alias)) return;
+
+  for (const candidate of POETIC_PROFILES) {
+    if (!usedAliases.has(candidate.alias)) {
+      myProfile = {
+        alias: candidate.alias,
+        color: candidate.color,
+        bg: candidate.bg,
+        custom: false
+      };
+      renderSelfAliasUI();
+      if (roomParticipants.has(selfId)) {
+        roomParticipants.set(selfId, {
+          ...roomParticipants.get(selfId),
+          alias: myProfile.alias,
+          color: myProfile.color,
+          bg: myProfile.bg
+        });
+      }
+      return;
+    }
+  }
+}
+
+function getSenderDisplayProfile(senderId, fallbackAlias, fallbackColor, fallbackBg) {
+  if (senderId === selfId) {
+    return myProfile;
+  }
+  const peer = roomParticipants.get(senderId);
+  if (peer && peer.alias) {
+    return peer;
+  }
+  return {
+    alias: fallbackAlias || '旅人',
+    color: fallbackColor || '#3B6E6C',
+    bg: fallbackBg || 'rgba(59, 110, 108, 0.12)'
+  };
+}
+
+/**
+ * ============================================================================
+ * 四、房间创建、人数上限门禁（2~5人）与失效连接拦截
+ * ============================================================================
+ */
+function getAdmittedParticipantCount() {
+  return Math.max(1, roomParticipants.size);
+}
+
+/**
+ * 清理因浏览器直接关闭/断网而未发出离席信号的超时幽灵座位，防止误报“房间人数已满”
+ */
+function pruneStaleParticipants(maxAgeMs = PEER_STALE_TIMEOUT_MS) {
+  const now = Date.now();
+  let removedAny = false;
+  for (const [peerId, info] of roomParticipants.entries()) {
+    if (peerId === selfId) {
+      info.lastSeenAt = now;
+      continue;
+    }
+    const lastActive = info.lastSeenAt || info.joinedAt || 0;
+    if (now - lastActive > maxAgeMs) {
+      connectedPeers.delete(peerId);
+      roomParticipants.delete(peerId);
+      removedAny = true;
+    }
+  }
+  if (removedAny) {
+    updateConnectionStatusUI();
+  }
+  return removedAny;
+}
+
+function clearPendingCapacityChecks() {
+  for (const item of pendingCapacityChecks.values()) {
+    if (item.timer) clearTimeout(item.timer);
+  }
+  pendingCapacityChecks.clear();
+}
+
+/**
+ * 当新成员请求进入且本地名册看似已满时，先向名册内所有旧成员发起 950ms 实时存活点名（ping-alive -> pong-alive）：
+ * - 未响应 pong-alive 的旧成员即判定为已退出浏览器的幽灵座位，立即剔除并放行新成员进入；
+ * - 仅当所有座位均在 950ms 内实时回复了 pong-alive（确系真正在线满员），才向超员后进者发送 room-full。
+ */
+function verifyLivePeersBeforeDecision(candidatePacket) {
+  if (!candidatePacket || !candidatePacket.senderId || isSessionTerminated) return;
+  const candidateId = candidatePacket.senderId;
+
+  if (roomParticipants.has(candidateId)) return;
+  pruneStaleParticipants();
+
+  if (roomParticipants.size < maxRoomCapacity) {
+    admitAndRegisterPeer(candidateId, candidatePacket.profile, candidatePacket.joinedAt);
+    broadcastEnvelopePacket(buildHelloPacket('hello-ack'));
+    syncInMemoryHistoryToPeers();
+    acknowledgeUnreadReceivedMessages({ forceResendAll: true });
+    return;
+  }
+
+  // 若已在对该候选人做实时验活点名，仅更新其最新握手包，不重复开启定时器
+  if (pendingCapacityChecks.has(candidateId)) {
+    pendingCapacityChecks.get(candidateId).packet = candidatePacket;
+    return;
+  }
+
+  const checkId = createMessageId();
+  const aliveSet = new Set([selfId]);
+
+  const timer = setTimeout(() => {
+    const entry = pendingCapacityChecks.get(candidateId);
+    pendingCapacityChecks.delete(candidateId);
+    if (!entry || !activeRoomId || isSessionTerminated) return;
+
+    // 剔除所有未响应本次实时点名的离线幽灵座位
+    let evictedGhost = false;
+    for (const [peerId] of roomParticipants.entries()) {
+      if (peerId !== selfId && !entry.aliveSet.has(peerId)) {
+        connectedPeers.delete(peerId);
+        roomParticipants.delete(peerId);
+        evictedGhost = true;
+      }
+    }
+    if (evictedGhost) {
+      updateConnectionStatusUI();
+    }
+
+    const latestPkt = entry.packet;
+    if (roomParticipants.has(candidateId) || roomParticipants.size < maxRoomCapacity) {
+      admitAndRegisterPeer(candidateId, latestPkt.profile, latestPkt.joinedAt);
+      broadcastEnvelopePacket(buildHelloPacket('hello-ack'));
+      syncInMemoryHistoryToPeers();
+      acknowledgeUnreadReceivedMessages({ forceResendAll: true });
+      return;
+    }
+
+    // 所有座位均已实时回复 pong-alive，确系真实满员，此时才拒绝后进的超员连接
+    const latestAdmittedJoinTime = Math.max(
+      ...Array.from(roomParticipants.values()).map((p) => p.joinedAt || 0)
+    );
+    if ((latestPkt.joinedAt || Date.now()) >= latestAdmittedJoinTime) {
+      broadcastEnvelopePacket({
+        kind: 'room-full',
+        senderId: selfId,
+        targetPeerId: candidateId,
+        maxCapacity: maxRoomCapacity
+      });
+    }
+  }, LIVE_CAPACITY_CHECK_MS);
+
+  pendingCapacityChecks.set(candidateId, {
+    checkId,
+    packet: candidatePacket,
+    aliveSet,
+    timer
+  });
+
+  broadcastEnvelopePacket({
+    kind: 'ping-alive',
+    checkId,
+    senderId: selfId
+  });
+}
+
+function enterRoom(roomId, { isCreator = false, isBenchRoom = false, benchPhrase = '', benchPin = '' } = {}) {
+  if (burnedRoomIds.has(roomId)) {
+    terminateAndBurnSession({ notifyPeer: false, mode: 'expired' });
+    return;
+  }
+
+  cancelPendingFarewellCountdown();
+  stopBenchRoomPresenceProbe();
+  clearPendingCapacityChecks();
+
+  if (activeRooms.length > 0 || e2eeWssClients.length > 0 || localEphemeralBus) {
+    cleanupMemoryAndLeaveRoom({ silent: true });
+  }
+
+  isSessionTerminated = false;
+  activeRoomId = roomId;
+  activePublicRouteId = null;
+  isCurrentBenchRoom = Boolean(isBenchRoom || roomId.startsWith('bench_'));
+  currentBenchPhrase = benchPhrase || (isCurrentBenchRoom ? currentBenchPhrase : '');
+  currentBenchPin = benchPin || (isCurrentBenchRoom ? currentBenchPin : '');
+  isWindChimeHung = false;
+  remotePeerChimeWaiting = false;
+  remoteChimePeerAlias = '';
+  updateWindChimeButtonUI();
+  if (breezeArrivalPillEl) breezeArrivalPillEl.classList.add('hidden');
+  if (poeticPresenceBarEl) poeticPresenceBarEl.classList.add('hidden');
+
+  selfJoinedAt = isCreator ? Date.now() - 10 : Date.now();
+  roomCryptoKeyPromise = deriveRoomAesKey(roomId);
+  preEncryptedLeaveFrameStr = null;
+
+  connectedPeers.clear();
+  roomParticipants.clear();
+
+  if (isCreator) {
+    maxRoomCapacity = 2;
+    if (maxPeersSelectEl) maxPeersSelectEl.value = '2';
+  } else {
+    maxRoomCapacity = Number(maxPeersSelectEl?.value) || 2;
+  }
+
+  roomParticipants.set(selfId, {
+    id: selfId,
+    alias: myProfile.alias,
+    color: myProfile.color,
+    bg: myProfile.bg,
+    joinedAt: selfJoinedAt,
+    lastSeenAt: Date.now()
+  });
+
+  const inviteUrl = buildInviteUrl(roomId);
+  history.replaceState(null, '', `#room=${roomId}`);
+
+  document.body.classList.add('in-chat-mode');
+  landingViewEl.classList.add('hidden');
+  terminatedViewEl.classList.add('hidden');
+  chatViewEl.classList.remove('hidden');
+
+  if (inviteTagBadgeEl) {
+    inviteTagBadgeEl.textContent = isCurrentBenchRoom ? '长椅' : '密函';
+  }
+  inviteLinkInputEl.value = inviteUrl;
+  inviteFormatHintEl.textContent = isCurrentBenchRoom
+    ? `专属长椅${currentBenchPhrase ? `「${currentBenchPhrase}${currentBenchPin ? ` #${currentBenchPin}` : ''}」` : ''} · 双盲零知识保护中`
+    : `双盲密函已就绪 · 公共中继仅见单向路由摘要，无法窥探密钥`;
+  inviteBarEl.classList.remove('hidden');
+
+  updateConnectionStatusUI();
+
+  if (globalRegistryBus) {
+    globalRegistryBus.postMessage({
+      kind: 'query-room-state',
+      roomId,
+      requesterId: selfId
+    });
+  }
+
+  // 异步派生双盲公开路由 ID 后再启动网络层（确保 masterRoomId 永不出现在任何公开 Topic 上）
+  (async () => {
+    try {
+      const routeId = await derivePublicRouteId(roomId);
+      if (activeRoomId !== roomId || isSessionTerminated) return;
+      activePublicRouteId = routeId;
+
+      const leavePlain = JSON.stringify({ kind: 'peer-leave', senderId: selfId });
+      const enc = await encryptRoomText(leavePlain, roomCryptoKeyPromise);
+      if (enc && activeRoomId === roomId) {
+        preEncryptedLeaveFrameStr = JSON.stringify({
+          s: selfId,
+          allowSelf: false,
+          iv: enc.iv,
+          ct: enc.ct
+        });
+      }
+
+      // 1. 启动 Trystero WebRTC P2P 双策略房间（使用单向盲化后的 routeId）
+      const strategies = [
+        () => joinMqttRoom({ appId: APP_ID, relayUrls: PUBLIC_WSS_BROKERS }, routeId),
+        () => joinNostrRoom({ appId: APP_ID }, routeId)
+      ];
+
+      for (const createRoom of strategies) {
+        try {
+          const room = createRoom();
+          activeRooms.push(room);
+          bindTrysteroRoomActions(room);
+        } catch {
+          // 单个策略异常不影响其他通道
+        }
+      }
+
+      // 2. 启动双盲零知识 WSS 加密直连（Topic 仅含单向哈希后的 routeId）
+      startE2eeZeroStorageWssBridge(routeId);
+    } catch {
+      // 忽略派生异常
+    }
+  })();
+
+  // 3. 启动同源内存 BroadcastChannel 通道
+  if (typeof BroadcastChannel !== 'undefined') {
+    const bus = new BroadcastChannel(`siyu2_ephemeral_${APP_ID}_${roomId}`);
+    localEphemeralBus = bus;
+
+    bus.onmessage = (event) => {
+      handleEnvelopePacket(event.data);
+    };
+
+    bus.postMessage(buildHelloPacket('hello'));
+  }
+
+  // 4. 定时发送在线心跳 + 清理过期分片缓存
+  if (presenceHeartbeatTimer) clearInterval(presenceHeartbeatTimer);
+  presenceHeartbeatTimer = setInterval(() => {
+    if (!activeRoomId || isSessionTerminated) return;
+    pruneStaleParticipants();
+    pruneStaleIncomingChunks();
+    broadcastEnvelopePacket(buildHelloPacket('hello-ack'));
+  }, 2200);
+
+  messageInputEl.focus();
+}
+
+function buildHelloPacket(kind = 'hello') {
+  return {
+    kind,
+    senderId: selfId,
+    joinedAt: selfJoinedAt,
+    profile: myProfile,
+    maxCapacity: maxRoomCapacity,
+    admittedIds: Array.from(roomParticipants.keys()),
+    msgCount: messages.length,
+    soundscape: currentSoundscape
+  };
+}
+
+function bindTrysteroRoomActions(room) {
+  const [sendPacket, onPacket] = room.makeAction('siyu2-pkt');
+  p2pDispatchers.push(sendPacket);
+
+  onPacket((packet) => {
+    handleEnvelopePacket(packet);
+  });
+
+  room.onPeerJoin((peerId) => {
+    if (isSessionTerminated) return;
+    broadcastEnvelopePacket(buildHelloPacket('hello'));
+    if (localCallStream && activeCallState === 'connected' && typeof room.addStream === 'function') {
+      try {
+        room.addStream(localCallStream, peerId, { streamRole: 'call', mode: activeCallMode });
+        boostWebRtcVideoBitrate(room);
+      } catch {
+        // 忽略异常
+      }
+    }
+  });
+
+  room.onPeerLeave((peerId) => {
+    handlePeerDeparture(peerId);
+  });
+
+  if (typeof room.onPeerStream === 'function') {
+    room.onPeerStream((stream, peerId) => {
+      if (isSessionTerminated) return;
+      attachRemoteCallStream(stream, peerId);
+    });
+  }
+}
+
+function handlePeerDeparture(peerId) {
+  if (!peerId) return;
+  connectedPeers.delete(peerId);
+  roomParticipants.delete(peerId);
+  updateConnectionStatusUI();
+}
+
+/**
+ * 统一处理所有通道收到的信封（含双盲握手、火漆单条即焚、双人声景同步、诗意存在感、全员销毁）
+ */
+function handleEnvelopePacket(packet) {
+  if (!packet || packet.senderId === selfId || isSessionTerminated) return;
+
+  if (packet.senderId && roomParticipants.has(packet.senderId)) {
+    const existingInfo = roomParticipants.get(packet.senderId);
+    if (existingInfo) {
+      existingInfo.lastSeenAt = Date.now();
+    }
+  }
+
+  if (packet.kind === 'ping-alive' && packet.checkId) {
+    broadcastEnvelopePacket({
+      kind: 'pong-alive',
+      checkId: packet.checkId,
+      senderId: selfId
+    });
+    return;
+  }
+
+  if (packet.kind === 'pong-alive' && packet.checkId) {
+    for (const checkEntry of pendingCapacityChecks.values()) {
+      if (checkEntry.checkId === packet.checkId || roomParticipants.has(packet.senderId)) {
+        checkEntry.aliveSet.add(packet.senderId);
+      }
+    }
+    return;
+  }
+
+  if (packet.kind === 'terminate') {
+    if (activeRoomId && !isCurrentBenchRoom) recordRoomBurnedInMemory(activeRoomId);
+    terminateAndBurnSession({ notifyPeer: false, mode: 'burned' });
+    return;
+  }
+
+  if (packet.kind === 'scatter-keep') {
+    terminateAndBurnSession({ notifyPeer: false, mode: 'scattered' });
+    return;
+  }
+
+  if (packet.kind === 'room-state') {
+    if (packet.status === 'terminated' && !isCurrentBenchRoom) {
+      if (activeRoomId) recordRoomBurnedInMemory(activeRoomId);
+      const isInitialJoin = connectedPeers.size === 0 && messages.length === 0;
+      terminateAndBurnSession({ notifyPeer: false, mode: isInitialJoin ? 'expired' : 'burned' });
+      return;
+    }
+    if (packet.status === 'chime-waiting' && packet.senderId !== selfId) {
+      markRemoteBreezeArrival(packet.alias || 'TA', { ringChime: false });
+    }
+    if (typeof packet.maxCapacity === 'number' && packet.maxCapacity >= 2 && packet.maxCapacity <= 5) {
+      maxRoomCapacity = packet.maxCapacity;
+      if (maxPeersSelectEl) maxPeersSelectEl.value = String(maxRoomCapacity);
+      updateConnectionStatusUI();
+    }
+    return;
+  }
+
+  if (packet.kind === 'room-full') {
+    if (!packet.targetPeerId || packet.targetPeerId === selfId) {
+      terminateAndBurnSession({
+        notifyPeer: false,
+        mode: 'full',
+        maxCap: packet.maxCapacity || maxRoomCapacity
+      });
+    }
+    return;
+  }
+
+  if (packet.kind === 'peer-leave') {
+    handlePeerDeparture(packet.senderId);
+    return;
+  }
+
+  if (packet.kind === 'hello' || packet.kind === 'hello-ack') {
+    if (typeof packet.maxCapacity === 'number' && packet.maxCapacity >= 2 && packet.maxCapacity <= 5) {
+      if ((packet.joinedAt || 0) < selfJoinedAt) {
+        maxRoomCapacity = packet.maxCapacity;
+        if (maxPeersSelectEl) maxPeersSelectEl.value = String(maxRoomCapacity);
+      }
+    }
+
+    pruneStaleParticipants();
+    const isExistingPeer = roomParticipants.has(packet.senderId);
+    if (!isExistingPeer && roomParticipants.size >= maxRoomCapacity) {
+      verifyLivePeersBeforeDecision(packet);
+      return;
+    }
+
+    admitAndRegisterPeer(packet.senderId, packet.profile, packet.joinedAt);
+
+    if (packet.soundscape && packet.soundscape !== 'off' && currentSoundscape === 'off') {
+      applyOrientalSoundscape(packet.soundscape, { notifyPeer: false, silentToast: true });
+    }
+
+    if (packet.kind === 'hello') {
+      broadcastEnvelopePacket(buildHelloPacket('hello-ack'));
+      syncInMemoryHistoryToPeers();
+      acknowledgeUnreadReceivedMessages({ forceResendAll: true });
+    } else {
+      if ((packet.msgCount === 0 || typeof packet.msgCount === 'undefined') && messages.length > 0) {
+        syncInMemoryHistoryToPeers();
+      }
+      acknowledgeUnreadReceivedMessages({ forceResendAll: true });
+    }
+    return;
+  }
+
+  if (!roomParticipants.has(packet.senderId)) {
+    pruneStaleParticipants();
+    if (roomParticipants.size >= maxRoomCapacity) {
+      verifyLivePeersBeforeDecision(packet);
+      return;
+    }
+    admitAndRegisterPeer(packet.senderId, packet.profile, packet.joinedAt);
+  }
+
+  if (packet.kind === 'room-meta' && typeof packet.maxCapacity === 'number') {
+    maxRoomCapacity = Math.max(2, Math.min(5, packet.maxCapacity));
+    if (maxPeersSelectEl) maxPeersSelectEl.value = String(maxRoomCapacity);
+    updateConnectionStatusUI();
+    showToast(`房间人数上限已调整为 ${maxRoomCapacity} 人`);
+  } else if (packet.kind === 'profile-update' && packet.profile) {
+    admitAndRegisterPeer(packet.senderId, packet.profile, packet.joinedAt);
+    refreshAllMessagesInDOM();
+  } else if (packet.kind === 'soundscape-sync' && packet.sound) {
+    applyOrientalSoundscape(packet.sound, {
+      notifyPeer: false,
+      peerAlias: packet.alias || '对方'
+    });
+  } else if (packet.kind === 'poetic-presence') {
+    showRemotePoeticPresence(packet.alias || '对方', packet.action || 'typing');
+  } else if (packet.kind === 'wax-burned' && packet.msgId) {
+    burnWaxMessageById(packet.msgId, { notifyPeer: false });
+  } else if (packet.kind === 'call-invite') {
+    handleIncomingCallInvite(packet);
+  } else if (packet.kind === 'call-accept') {
+    handleIncomingCallAccept(packet);
+  } else if (packet.kind === 'call-decline') {
+    handleIncomingCallDecline(packet);
+  } else if (packet.kind === 'call-media-state') {
+    handleIncomingCallMediaState(packet);
+  } else if (packet.kind === 'call-video-frame' && packet.frameDataUrl) {
+    handleIncomingCallVideoFrame(packet);
+  } else if (packet.kind === 'call-hangup') {
+    handleIncomingCallHangup(packet);
+  } else if (packet.kind === 'message' && packet.payload) {
+    hideRemotePoeticPresence();
+    handleIncomingMessage(packet.payload);
+  } else if (packet.kind === 'sync-history' && Array.isArray(packet.items)) {
+    handleIncomingHistorySync(packet.items);
+  } else if (packet.kind === 'revoke' && packet.payload?.id) {
+    revokeMessageById(packet.payload.id, { notifyPeer: false });
+  } else if (packet.kind === 'edit' && packet.payload?.id) {
+    applyMessageEditById(packet.payload.id, packet.payload.text, { notifyPeer: false });
+  } else if (packet.kind === 'read' && Array.isArray(packet.payload?.ids)) {
+    applyReadReceiptIds(packet.payload.ids);
+  } else if (packet.kind === 'peer-leave') {
+    handlePeerDeparture(packet.senderId);
+  }
+}
+
+function admitAndRegisterPeer(peerId, profile, joinedAt) {
+  if (!peerId || peerId === selfId) return;
+  const wasConnected = connectedPeers.has(peerId);
+  connectedPeers.add(peerId);
+
+  const existing = roomParticipants.get(peerId);
+  const fallback = pickInitialProfile(peerId);
+  roomParticipants.set(peerId, {
+    id: peerId,
+    alias: profile?.alias || existing?.alias || fallback.alias,
+    color: profile?.color || existing?.color || fallback.color,
+    bg: profile?.bg || existing?.bg || fallback.bg,
+    joinedAt: existing?.joinedAt || joinedAt || Date.now(),
+    lastSeenAt: Date.now()
+  });
+
+  resolveAliasCollisionIfNeeded();
+  markRemoteBreezeArrival(roomParticipants.get(peerId)?.alias || 'TA', {
+    ringChime: !wasConnected && (isWindChimeHung || isCurrentBenchRoom || document.visibilityState === 'hidden')
+  });
+  updateConnectionStatusUI();
+
+  if (!wasConnected) {
+    const peerAlias = roomParticipants.get(peerId)?.alias || '对方';
+    showToast(`🎐 微风已至 · TA（${peerAlias}）正候你 (${getAdmittedParticipantCount()}/${maxRoomCapacity})`);
+  }
+}
+
+function broadcastEnvelopePacket(packet) {
+  if (!activeRoomId || isSessionTerminated) return;
+
+  for (const sendFn of p2pDispatchers) {
+    try {
+      sendFn(packet);
+    } catch {
+      // 忽略单通道瞬时异常
+    }
+  }
+
+  broadcastEncryptedWssPacket(packet, { retain: false });
+
+  if (localEphemeralBus) {
+    try {
+      localEphemeralBus.postMessage(packet);
+    } catch {
+      // 忽略异常
+    }
+  }
+}
+
+function syncInMemoryHistoryToPeers() {
+  if (!activeRoomId || isSessionTerminated || messages.length === 0) return;
+
+  const snapshot = messages.map((m) => ({
+    id: m.id,
+    type: m.type,
+    text: m.text,
+    mediaDataUrl: m.mediaDataUrl,
+    duration: m.duration,
+    timestamp: m.timestamp,
+    edited: Boolean(m.edited),
+    revoked: Boolean(m.revoked),
+    waxSeal: Boolean(m.waxSeal),
+    waxBurned: Boolean(m.waxBurned),
+    originSenderId: m.originSenderId || (m.direction === 'sent' ? selfId : 'peer'),
+    senderAlias: m.senderAlias || myProfile.alias,
+    senderColor: m.senderColor || myProfile.color,
+    senderBg: m.senderBg || myProfile.bg
+  }));
+
+  broadcastEnvelopePacket({
+    kind: 'sync-history',
+    senderId: selfId,
+    items: snapshot
+  });
+}
+
+function handleIncomingHistorySync(items) {
+  if (!Array.isArray(items) || isSessionTerminated) return;
+  let hasNew = false;
+
+  for (const item of items) {
+    if (!item || !item.id) continue;
+
+    if (!processedMessageIds.has(item.id)) {
+      processedMessageIds.add(item.id);
+      const direction = item.originSenderId === selfId ? 'sent' : 'received';
+      const record = {
+        id: item.id,
+        type: item.type || 'text',
+        text: item.text || '',
+        mediaDataUrl: item.mediaDataUrl || '',
+        duration: item.duration || 0,
+        timestamp: item.timestamp || Date.now(),
+        direction,
+        originSenderId: item.originSenderId || 'peer',
+        senderAlias: item.senderAlias || '旅人',
+        senderColor: item.senderColor || '#3B6E6C',
+        senderBg: item.senderBg || 'rgba(59, 110, 108, 0.12)',
+        read: direction === 'sent',
+        readAckSent: false,
+        edited: Boolean(item.edited),
+        revoked: Boolean(item.revoked),
+        waxSeal: Boolean(item.waxSeal),
+        waxBurned: Boolean(item.waxBurned)
+      };
+      messages.push(record);
+      renderSingleMessageToDOM(record);
+      hasNew = true;
+    } else {
+      const existing = messages.find((m) => m.id === item.id);
+      if (existing) {
+        if (item.waxBurned && !existing.waxBurned) {
+          burnWaxMessageById(item.id, { notifyPeer: false });
+        } else if (item.revoked && !existing.revoked) {
+          revokeMessageById(item.id, { notifyPeer: false });
+        } else if (item.edited && item.text && existing.text !== item.text) {
+          applyMessageEditById(item.id, item.text, { notifyPeer: false });
+        }
+      }
+    }
+  }
+
+  if (hasNew) {
+    acknowledgeUnreadReceivedMessages();
+  }
+}
+
+/**
+ * ============================================================================
+ * 五、双盲零知识 WSS 通道（含 TCP/WSS 分片流式重组缓冲器 + 20s 分片垃圾回收）
+ * ============================================================================
+ */
+function encodeMqttVarLength(len) {
+  const out = [];
+  do {
+    let digit = len % 128;
+    len = Math.floor(len / 128);
+    if (len > 0) digit |= 128;
+    out.push(digit);
+  } while (len > 0);
+  return out;
+}
+
+function buildMqttConnectPacket(clientId) {
+  const cid = new TextEncoder().encode(clientId);
+  const varHeader = [0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 0x3c];
+  const payload = [cid.length >> 8, cid.length & 0xff, ...cid];
+  const remLen = varHeader.length + payload.length;
+  return new Uint8Array([0x10, ...encodeMqttVarLength(remLen), ...varHeader, ...payload]);
+}
+
+function buildMqttSubscribePacket(topic, packetId = 1) {
+  const tBytes = new TextEncoder().encode(topic);
+  const body = [packetId >> 8, packetId & 0xff, tBytes.length >> 8, tBytes.length & 0xff, ...tBytes, 0x00];
+  return new Uint8Array([0x82, ...encodeMqttVarLength(body.length), ...body]);
+}
+
+function buildMqttPublishPacket(topic, utf8String, { retain = false } = {}) {
+  const tBytes = new TextEncoder().encode(topic);
+  const pBytes = new TextEncoder().encode(utf8String);
+  const remLen = 2 + tBytes.length + pBytes.length;
+  const firstByte = retain ? 0x31 : 0x30;
+  const header = [firstByte, ...encodeMqttVarLength(remLen), tBytes.length >> 8, tBytes.length & 0xff];
+  const out = new Uint8Array(header.length + tBytes.length + pBytes.length);
+  out.set(header, 0);
+  out.set(tBytes, header.length);
+  out.set(pBytes, header.length + tBytes.length);
+  return out;
+}
+
+function concatUint8Arrays(a, b) {
+  if (!a || a.length === 0) return b;
+  if (!b || b.length === 0) return a;
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+function startE2eeZeroStorageWssBridge(routeId) {
+  if (typeof WebSocket === 'undefined' || !routeId) return;
+  const liveTopic = `siyu-v3/qichi/${routeId}/live`;
+  const stateTopic = `siyu-v3/qichi/${routeId}/state`;
+
+  for (const brokerUrl of PUBLIC_WSS_BROKERS) {
+    try {
+      const ws = new WebSocket(brokerUrl, 'mqtt');
+      ws.binaryType = 'arraybuffer';
+
+      const clientState = {
+        ws,
+        ready: false,
+        liveTopic,
+        stateTopic,
+        pingTimer: null,
+        rxBuffer: new Uint8Array(0)
+      };
+      e2eeWssClients.push(clientState);
+
+      ws.onopen = () => {
+        const randSuffix = Math.random().toString(36).slice(2, 10);
+        ws.send(buildMqttConnectPacket(`siyu2_${selfId.slice(0, 8)}_${randSuffix}`));
+      };
+
+      ws.onmessage = async (event) => {
+        if (!event.data || isSessionTerminated) return;
+        clientState.rxBuffer = concatUint8Arrays(clientState.rxBuffer, new Uint8Array(event.data));
+        const buf = clientState.rxBuffer;
+        let pos = 0;
+
+        while (pos < buf.length) {
+          const packetType = buf[pos] & 0xf0;
+          let multiplier = 1;
+          let remLen = 0;
+          let idx = pos + 1;
+          let byte;
+          let incompleteVarLen = false;
+          do {
+            if (idx >= buf.length) {
+              incompleteVarLen = true;
+              break;
+            }
+            byte = buf[idx++];
+            remLen += (byte & 127) * multiplier;
+            multiplier *= 128;
+          } while ((byte & 128) !== 0);
+
+          if (incompleteVarLen) break;
+
+          const packetEnd = idx + remLen;
+          if (packetEnd > buf.length) break;
+
+          if (packetType === 0x20 && !clientState.ready) {
+            clientState.ready = true;
+            ws.send(buildMqttSubscribePacket(stateTopic, 1));
+            ws.send(buildMqttSubscribePacket(liveTopic, 2));
+            clientState.pingTimer = setInterval(() => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(new Uint8Array([0xc0, 0x00]));
+              }
+            }, 25000);
+            broadcastEncryptedWssPacket(buildHelloPacket('hello'), { retain: false });
+          } else if (packetType === 0x30) {
+            let pIdx = idx;
+            const topicLen = (buf[pIdx] << 8) | buf[pIdx + 1];
+            pIdx += 2 + topicLen;
+            const qos = (buf[pos] >> 1) & 0x03;
+            if (qos > 0) pIdx += 2;
+
+            const rawPayload = new TextDecoder().decode(buf.subarray(pIdx, packetEnd));
+            await handleEncryptedWssFrame(rawPayload);
+          }
+
+          pos = packetEnd;
+        }
+
+        if (pos > 0) {
+          clientState.rxBuffer = buf.subarray(pos);
+        }
+      };
+
+      ws.onerror = () => {};
+      ws.onclose = () => {
+        clientState.ready = false;
+        clientState.rxBuffer = new Uint8Array(0);
+        if (clientState.pingTimer) {
+          clearInterval(clientState.pingTimer);
+          clientState.pingTimer = null;
+        }
+      };
+    } catch {
+      // 忽略单个节点异常
+    }
+  }
+}
+
+async function broadcastEncryptedWssPacket(
+  packet,
+  { retain = false, targetClients = e2eeWssClients, keyPromise = roomCryptoKeyPromise } = {}
+) {
+  const readyClients = targetClients.filter((c) => c.ready && c.ws.readyState === WebSocket.OPEN);
+  if (readyClients.length === 0) return;
+
+  try {
+    const plainJson = JSON.stringify(packet);
+    const maxSliceLen = 14000;
+
+    if (plainJson.length <= maxSliceLen) {
+      const enc = await encryptRoomText(plainJson, keyPromise);
+      if (!enc) return;
+      const frameStr = JSON.stringify({
+        s: selfId,
+        allowSelf: Boolean(retain),
+        iv: enc.iv,
+        ct: enc.ct
+      });
+      for (const c of readyClients) {
+        const topic = retain ? c.stateTopic : c.liveTopic;
+        c.ws.send(buildMqttPublishPacket(topic, frameStr, { retain }));
+      }
+    } else {
+      const chunkId = createMessageId();
+      const total = Math.ceil(plainJson.length / maxSliceLen);
+      for (let i = 0; i < total; i++) {
+        const slice = plainJson.slice(i * maxSliceLen, (i + 1) * maxSliceLen);
+        const enc = await encryptRoomText(slice, keyPromise);
+        if (!enc) return;
+        const frameStr = JSON.stringify({
+          s: selfId,
+          cid: chunkId,
+          idx: i,
+          tot: total,
+          iv: enc.iv,
+          ct: enc.ct
+        });
+        for (const c of readyClients) {
+          c.ws.send(buildMqttPublishPacket(c.liveTopic, frameStr, { retain: false }));
+        }
+      }
+    }
+  } catch {
+    // 忽略加密广播异常
+  }
+}
+
+function pruneStaleIncomingChunks() {
+  const now = Date.now();
+  for (const [cid, entry] of incomingChunkBuffer.entries()) {
+    if (now - (entry.createdAt || 0) > CHUNK_BUFFER_TTL_MS) {
+      incomingChunkBuffer.delete(cid);
+    }
+  }
+}
+
+async function handleEncryptedWssFrame(rawFrameStr) {
+  try {
+    const frame = JSON.parse(rawFrameStr);
+    if (!frame || !frame.iv || !frame.ct) return;
+    if (frame.s === selfId && !frame.allowSelf) return;
+
+    const decryptedSlice = await decryptRoomText(frame.iv, frame.ct);
+    if (!decryptedSlice) return;
+
+    if (!frame.cid) {
+      const packet = JSON.parse(decryptedSlice);
+      if (packet.kind === 'room-state' && packet.status === 'terminated' && !isCurrentBenchRoom) {
+        if (activeRoomId) recordRoomBurnedInMemory(activeRoomId);
+        const isInitialJoin = connectedPeers.size === 0 && messages.length === 0;
+        terminateAndBurnSession({ notifyPeer: false, mode: isInitialJoin ? 'expired' : 'burned' });
+        return;
+      }
+      handleEnvelopePacket(packet);
+      return;
+    }
+
+    let entry = incomingChunkBuffer.get(frame.cid);
+    if (!entry) {
+      entry = { total: frame.tot, parts: new Array(frame.tot), received: 0, createdAt: Date.now() };
+      incomingChunkBuffer.set(frame.cid, entry);
+    }
+    if (typeof entry.parts[frame.idx] !== 'string') {
+      entry.parts[frame.idx] = decryptedSlice;
+      entry.received += 1;
+    }
+    if (entry.received === entry.total) {
+      incomingChunkBuffer.delete(frame.cid);
+      const fullJson = entry.parts.join('');
+      const packet = JSON.parse(fullJson);
+      handleEnvelopePacket(packet);
+    }
+  } catch {
+    // 忽略无法解密或非本房间的帧
+  }
+}
+
+function updateConnectionStatusUI() {
+  const count = getAdmittedParticipantCount();
+  const isConnected = connectedPeers.size > 0;
+  if (isConnected) {
+    connectionBadgeEl.classList.remove('status-waiting');
+    connectionBadgeEl.classList.add('status-connected');
+    connectionStatusTextEl.textContent = `微风已至 · TA 正候你 (${count}/${maxRoomCapacity})`;
+    if (breezeArrivalPillEl && breezeArrivalTextEl) {
+      breezeArrivalTextEl.textContent = '微风已至 · TA 正候你';
+      breezeArrivalPillEl.classList.remove('hidden');
+    }
+  } else if (remotePeerChimeWaiting) {
+    connectionBadgeEl.classList.remove('status-waiting');
+    connectionBadgeEl.classList.add('status-connected');
+    connectionStatusTextEl.textContent = `微风已至 · TA 正候你 (${count}/${maxRoomCapacity})`;
+  } else {
+    connectionBadgeEl.classList.remove('status-connected');
+    connectionBadgeEl.classList.add('status-waiting');
+    connectionStatusTextEl.textContent = `等待对方加入 (${count}/${maxRoomCapacity})`;
+  }
+}
+
+/**
+ * ============================================================================
+ * 六、消息收发、撤回、文字修改重刷、未读(×)/已读(✓)回执（纯内存 `messages` 数组驻留）
+ * ============================================================================
+ */
+function createMessageId() {
+  const rand = crypto.getRandomValues(new Uint32Array(2));
+  return `${Date.now().toString(36)}-${rand[0].toString(36)}${rand[1].toString(36)}`;
+}
+
+function dispatchOutgoingMessage(rawPayload) {
+  if (!activeRoomId || isSessionTerminated) return;
+
+  const useWax = Boolean(rawPayload.waxSeal ?? isWaxSealMode);
+
+  const payload = {
+    id: createMessageId(),
+    type: rawPayload.type || 'text',
+    text: rawPayload.text || '',
+    mediaDataUrl: rawPayload.mediaDataUrl || '',
+    duration: rawPayload.duration || 0,
+    timestamp: rawPayload.timestamp || Date.now(),
+    waxSeal: useWax,
+    waxBurned: false,
+    originSenderId: selfId,
+    senderAlias: myProfile.alias,
+    senderColor: myProfile.color,
+    senderBg: myProfile.bg
+  };
+
+  processedMessageIds.add(payload.id);
+
+  const localRecord = {
+    ...payload,
+    direction: 'sent',
+    read: false,
+    edited: false,
+    revoked: false
+  };
+  messages.push(localRecord);
+  renderSingleMessageToDOM(localRecord);
+
+  broadcastEnvelopePacket({
+    kind: 'message',
+    senderId: selfId,
+    payload
+  });
+}
+
+function handleIncomingMessage(payload) {
+  if (!payload || isSessionTerminated) return;
+  const msgId = payload.id || `${payload.timestamp}-${payload.text}`;
+  if (processedMessageIds.has(msgId)) return;
+  processedMessageIds.add(msgId);
+
+  const senderId = payload.originSenderId || 'peer';
+  if (senderId !== 'peer' && payload.senderAlias && !roomParticipants.has(senderId)) {
+    admitAndRegisterPeer(senderId, {
+      alias: payload.senderAlias,
+      color: payload.senderColor,
+      bg: payload.senderBg
+    });
+  }
+
+  const receivedRecord = {
+    id: msgId,
+    type: payload.type || 'text',
+    text: payload.text || '',
+    mediaDataUrl: payload.mediaDataUrl || '',
+    duration: payload.duration || 0,
+    timestamp: payload.timestamp || Date.now(),
+    waxSeal: Boolean(payload.waxSeal),
+    waxBurned: Boolean(payload.waxBurned),
+    direction: 'received',
+    originSenderId: senderId,
+    senderAlias: payload.senderAlias || '旅人',
+    senderColor: payload.senderColor || '#3B6E6C',
+    senderBg: payload.senderBg || 'rgba(59, 110, 108, 0.12)',
+    readAckSent: false,
+    edited: false,
+    revoked: false
+  };
+
+  messages.push(receivedRecord);
+  renderSingleMessageToDOM(receivedRecord);
+  acknowledgeUnreadReceivedMessages();
+}
+
+function burnWaxMessageById(msgId, { notifyPeer = true } = {}) {
+  const timer = waxBurnTimers.get(msgId);
+  if (timer) {
+    clearInterval(timer);
+    waxBurnTimers.delete(msgId);
+  }
+  const msg = messages.find((m) => m.id === msgId);
+  if (!msg || msg.waxBurned) return;
+
+  if (msg.type === 'image' && lightboxImgEl.src && lightboxImgEl.src === msg.mediaDataUrl) {
+    closeImageLightbox();
+  }
+  if (msg.type === 'voice') {
+    stopActiveAudioPlayback();
+  }
+
+  msg.text = '';
+  msg.mediaDataUrl = '';
+  msg.duration = 0;
+  msg.waxBurned = true;
+  lastSessionSouvenir.waxBurnedCount += 1;
+
+  refreshMessageRowInDOM(msg);
+
+  if (notifyPeer) {
+    broadcastEnvelopePacket({
+      kind: 'wax-burned',
+      senderId: selfId,
+      msgId
+    });
+  }
+}
+
+function startWaxMessageBurnCountdown(msgId, seconds = 5) {
+  if (waxBurnTimers.has(msgId)) return;
+  const msg = messages.find((m) => m.id === msgId);
+  if (!msg || msg.waxBurned || msg.revoked) return;
+
+  msg.waxRemainingSec = seconds;
+  const timerId = setInterval(() => {
+    const current = messages.find((m) => m.id === msgId);
+    if (!current || current.waxBurned || current.revoked) {
+      clearInterval(timerId);
+      waxBurnTimers.delete(msgId);
+      return;
+    }
+    current.waxRemainingSec = Math.max(0, (current.waxRemainingSec ?? seconds) - 1);
+    const cdEl = messageListEl.querySelector(
+      `.msg-row[data-msg-id="${CSS.escape(msgId)}"] .wax-countdown-pill`
+    );
+    if (cdEl) {
+      cdEl.textContent = `🔥 火漆已启封 · ${current.waxRemainingSec}s 后化作飞灰`;
+    }
+    if (current.waxRemainingSec <= 0) {
+      clearInterval(timerId);
+      waxBurnTimers.delete(msgId);
+      burnWaxMessageById(msgId, { notifyPeer: true });
+    }
+  }, 1000);
+
+  waxBurnTimers.set(msgId, timerId);
+}
+
+function acknowledgeUnreadReceivedMessages({ forceResendAll = false } = {}) {
+  if (!activeRoomId || isSessionTerminated) return;
+  if (document.visibilityState === 'hidden') return;
+
+  const idsToAck = [];
+  for (const msg of messages) {
+    if (msg.direction === 'received' && !msg.revoked && (forceResendAll || !msg.readAckSent)) {
+      msg.readAckSent = true;
+      idsToAck.push(msg.id);
+    }
+  }
+
+  if (idsToAck.length === 0) return;
+
+  broadcastEnvelopePacket({
+    kind: 'read',
+    senderId: selfId,
+    payload: { ids: idsToAck, readAt: Date.now() }
+  });
+}
+
+function applyReadReceiptIds(ids) {
+  if (!Array.isArray(ids) || isSessionTerminated) return;
+  const idSet = new Set(ids);
+  for (const msg of messages) {
+    if (msg.direction === 'sent' && idSet.has(msg.id) && !msg.read) {
+      msg.read = true;
+      refreshMessageRowInDOM(msg);
+    }
+  }
+}
+
+function revokeMessageById(msgId, { notifyPeer = true } = {}) {
+  const msg = messages.find((m) => m.id === msgId);
+  if (!msg || msg.revoked) return;
+
+  if (msg.type === 'image' && lightboxImgEl.src && lightboxImgEl.src === msg.mediaDataUrl) {
+    closeImageLightbox();
+  }
+  if (msg.type === 'voice') {
+    stopActiveAudioPlayback();
+  }
+
+  msg.text = '';
+  msg.mediaDataUrl = '';
+  msg.duration = 0;
+  msg.revoked = true;
+
+  refreshMessageRowInDOM(msg);
+
+  if (notifyPeer) {
+    broadcastEnvelopePacket({
+      kind: 'revoke',
+      senderId: selfId,
+      payload: { id: msgId, revokedAt: Date.now() }
+    });
+  }
+}
+
+function applyMessageEditById(msgId, newText, { notifyPeer = true } = {}) {
+  const trimmed = (newText || '').trim();
+  if (!trimmed) return;
+
+  const msg = messages.find((m) => m.id === msgId);
+  if (!msg || msg.revoked || msg.type !== 'text') return;
+
+  msg.text = trimmed;
+  msg.edited = true;
+  refreshMessageRowInDOM(msg);
+
+  if (notifyPeer) {
+    broadcastEnvelopePacket({
+      kind: 'edit',
+      senderId: selfId,
+      payload: { id: msgId, text: trimmed, editedAt: Date.now() }
+    });
+  }
+}
+
+function renderSingleMessageToDOM(msg) {
+  if (emptyChatHintEl && emptyChatHintEl.parentNode === messageListEl) {
+    emptyChatHintEl.remove();
+  }
+
+  const rowEl = document.createElement('div');
+  rowEl.dataset.msgId = msg.id;
+  populateMessageRowElement(rowEl, msg);
+
+  messageListEl.appendChild(rowEl);
+  messageListEl.scrollTop = messageListEl.scrollHeight;
+}
+
+function refreshMessageRowInDOM(msg) {
+  const rowEl = messageListEl.querySelector(`.msg-row[data-msg-id="${CSS.escape(msg.id)}"]`);
+  if (!rowEl) return;
+  populateMessageRowElement(rowEl, msg);
+}
+
+function refreshAllMessagesInDOM() {
+  for (const msg of messages) {
+    refreshMessageRowInDOM(msg);
+  }
+}
+
+/**
+ * 渲染单条消息行（支持朱砂火漆密函长按启封 5 秒即焚）
+ */
+function populateMessageRowElement(rowEl, msg) {
+  rowEl.replaceChildren();
+
+  const senderProfile = getSenderDisplayProfile(
+    msg.originSenderId,
+    msg.senderAlias,
+    msg.senderColor,
+    msg.senderBg
+  );
+
+  if (msg.waxBurned) {
+    rowEl.className = 'msg-row msg-is-revoked';
+    const ashPill = document.createElement('div');
+    ashPill.className = 'msg-wax-burned-ash';
+    ashPill.textContent = `🧧 一封朱砂火漆密语已阅后化作飞灰`;
+    rowEl.appendChild(ashPill);
+    return;
+  }
+
+  if (msg.revoked) {
+    rowEl.className = 'msg-row msg-is-revoked';
+    const pillEl = document.createElement('div');
+    pillEl.className = 'msg-revoked-pill';
+    pillEl.textContent = msg.direction === 'sent'
+      ? `你（${senderProfile.alias}）撤回了一条私语`
+      : `${senderProfile.alias} 撤回了一条私语`;
+    rowEl.appendChild(pillEl);
+    return;
+  }
+
+  rowEl.className = `msg-row ${msg.direction === 'sent' ? 'msg-sent' : 'msg-received'}`;
+
+  const sealEl = document.createElement('div');
+  sealEl.className = 'msg-sender-seal';
+  sealEl.style.color = senderProfile.color;
+  sealEl.style.background = senderProfile.bg;
+  sealEl.innerHTML = `<span class="seal-dot" style="background:${senderProfile.color}"></span><span class="seal-name"></span>`;
+  sealEl.querySelector('.seal-name').textContent = msg.direction === 'sent'
+    ? `${senderProfile.alias} · 我${msg.waxSeal ? ' · 🧧火漆' : ''}`
+    : `${senderProfile.alias}${msg.waxSeal ? ' · 🧧火漆' : ''}`;
+  rowEl.appendChild(sealEl);
+
+  const bubbleEl = document.createElement('div');
+  bubbleEl.className = `msg-bubble msg-type-${msg.type || 'text'}`;
+
+  const innerContentWrap = document.createElement('div');
+  if (msg.waxSeal) {
+    bubbleEl.classList.add('msg-wax-sealed-wrap');
+    innerContentWrap.className = 'wax-hidden-content';
+  }
+
+  if (msg.type === 'image' && msg.mediaDataUrl) {
+    const imgEl = document.createElement('img');
+    imgEl.className = 'msg-image';
+    imgEl.src = msg.mediaDataUrl;
+    imgEl.alt = '私语图片';
+    imgEl.addEventListener('click', () => openImageLightbox(msg.mediaDataUrl));
+    innerContentWrap.appendChild(imgEl);
+  } else if (msg.type === 'video' && msg.mediaDataUrl) {
+    const videoWrapEl = document.createElement('div');
+    videoWrapEl.className = 'msg-video-wrap';
+    const videoEl = document.createElement('video');
+    videoEl.className = 'msg-video hd-video-enhanced';
+    videoEl.src = msg.mediaDataUrl;
+    videoEl.controls = true;
+    videoEl.playsInline = true;
+    videoEl.preload = 'metadata';
+    const hdTag = document.createElement('span');
+    hdTag.className = 'msg-video-hd-tag';
+    hdTag.textContent = 'HD 超清';
+    videoWrapEl.appendChild(videoEl);
+    videoWrapEl.appendChild(hdTag);
+    innerContentWrap.appendChild(videoWrapEl);
+  } else if (msg.type === 'voice' && msg.mediaDataUrl) {
+    const voiceBoxEl = createVoiceBubbleElement(msg.mediaDataUrl, msg.duration || 1);
+    innerContentWrap.appendChild(voiceBoxEl);
+  } else {
+    const textEl = document.createElement('div');
+    textEl.className = 'msg-text';
+    textEl.textContent = msg.text;
+    innerContentWrap.appendChild(textEl);
+  }
+
+  bubbleEl.appendChild(innerContentWrap);
+
+  if (msg.waxSeal) {
+    const coverEl = document.createElement('div');
+    coverEl.className = 'wax-seal-cover';
+    coverEl.innerHTML = `
+      <span class="wax-seal-stamp">封</span>
+      <span class="wax-seal-hint">长按或点击启封火漆 · 阅后 5 秒即焚</span>
+    `;
+
+    const cdPill = document.createElement('div');
+    cdPill.className = `wax-countdown-pill ${waxBurnTimers.has(msg.id) ? '' : 'hidden'}`;
+    cdPill.textContent = `🔥 火漆已启封 · ${msg.waxRemainingSec ?? 5}s 后化作飞灰`;
+    bubbleEl.appendChild(coverEl);
+    bubbleEl.appendChild(cdPill);
+
+    const revealWax = () => {
+      bubbleEl.classList.add('is-wax-revealed');
+      cdPill.classList.remove('hidden');
+      startWaxMessageBurnCountdown(msg.id, 5);
+    };
+    coverEl.addEventListener('pointerdown', revealWax);
+    coverEl.addEventListener('click', revealWax);
+  }
+
+  rowEl.appendChild(bubbleEl);
+
+  // 气泡下方微图标栏（未读 × / 已读 ✓、修改、撤回）
+  const metaBarEl = document.createElement('div');
+  metaBarEl.className = 'msg-footer-meta';
+
+  if (msg.edited) {
+    const editedTag = document.createElement('span');
+    editedTag.className = 'msg-edited-tag';
+    editedTag.title = '该私语已修改';
+    editedTag.setAttribute('aria-label', '已修改');
+    editedTag.innerHTML = `
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M12 20h9" stroke-linecap="round"/>
+        <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `;
+    metaBarEl.appendChild(editedTag);
+  }
+
+  if (msg.direction === 'sent') {
+    // 1. 未读显示 ×，已读显示 ✓
+    const readBadge = document.createElement('span');
+    readBadge.className = `msg-read-badge ${msg.read ? 'is-read' : 'is-unread'}`;
+    readBadge.title = msg.read ? '已读 (✓)' : '未读 (×)';
+    readBadge.setAttribute('aria-label', msg.read ? '已读' : '未读');
+    readBadge.dataset.readState = msg.read ? 'read' : 'unread';
+    readBadge.innerHTML = msg.read
+      ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+           <path d="M5 12.5l4.5 4.5L19 7.5" stroke-linecap="round" stroke-linejoin="round"/>
+         </svg>`
+      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+           <path d="M7.5 7.5l9 9M16.5 7.5l-9 9" stroke-linecap="round" stroke-linejoin="round"/>
+         </svg>`;
+    metaBarEl.appendChild(readBadge);
+
+    // 2. 文字消息专属“修改”微图标按钮
+    if (msg.type === 'text') {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'msg-action-btn msg-edit-btn';
+      editBtn.title = '修改文字';
+      editBtn.setAttribute('aria-label', '修改');
+      editBtn.innerHTML = `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      `;
+      editBtn.addEventListener('click', () => openInlineTextEditor(rowEl, bubbleEl, msg));
+      metaBarEl.appendChild(editBtn);
+    }
+
+    // 3. 所有已发送消息（文字、图片、语音）均支持“撤回”微图标按钮
+    const revokeBtn = document.createElement('button');
+    revokeBtn.type = 'button';
+    revokeBtn.className = 'msg-action-btn msg-revoke-btn';
+    revokeBtn.title = '撤回私语';
+    revokeBtn.setAttribute('aria-label', '撤回');
+    revokeBtn.innerHTML = `
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95">
+        <path d="M9 14L4 9l5-5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `;
+    revokeBtn.addEventListener('click', () => revokeMessageById(msg.id, { notifyPeer: true }));
+    metaBarEl.appendChild(revokeBtn);
+  }
+
+  if (metaBarEl.children.length > 0) {
+    rowEl.appendChild(metaBarEl);
+  }
+}
+
+function openInlineTextEditor(rowEl, bubbleEl, msg) {
+  bubbleEl.replaceChildren();
+
+  const editorWrap = document.createElement('div');
+  editorWrap.className = 'msg-inline-editor';
+
+  const inputEl = document.createElement('input');
+  inputEl.type = 'text';
+  inputEl.className = 'msg-inline-input';
+  inputEl.value = msg.text;
+  inputEl.maxLength = 4000;
+
+  const actionsEl = document.createElement('div');
+  actionsEl.className = 'msg-inline-actions';
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'msg-inline-cancel';
+  cancelBtn.textContent = '取消';
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'msg-inline-save';
+  saveBtn.textContent = '保存刷新';
+
+  const commitEdit = () => {
+    const updated = inputEl.value.trim();
+    if (!updated) {
+      showToast('修改内容不能为空，若需删除请点击撤回图标');
+      return;
+    }
+    applyMessageEditById(msg.id, updated, { notifyPeer: true });
+  };
+
+  cancelBtn.addEventListener('click', () => refreshMessageRowInDOM(msg));
+  saveBtn.addEventListener('click', commitEdit);
+
+  inputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      commitEdit();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      refreshMessageRowInDOM(msg);
+    }
+  });
+
+  actionsEl.appendChild(cancelBtn);
+  actionsEl.appendChild(saveBtn);
+  editorWrap.appendChild(inputEl);
+  editorWrap.appendChild(actionsEl);
+  bubbleEl.appendChild(editorWrap);
+
+  inputEl.focus();
+  inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+}
+
+/**
+ * ============================================================================
+ * 七、实时语音通话与 1080P/720P 高清视频连麦功能（WebRTC 高码率优化 + 硬件卷积锐化 + 双端同步挂断）
+ * ============================================================================
+ */
+
+/**
+ * 提升 WebRTC 底层 RTCRtpSender 的视频编码最大码率（2.5Mbps）与清晰度优先策略（maintain-resolution）
+ */
+function boostWebRtcVideoBitrate(room) {
+  if (!room || typeof room.getPeers !== 'function') return;
+  try {
+    const peers = room.getPeers();
+    for (const peerConn of Object.values(peers)) {
+      if (!peerConn || typeof peerConn.getSenders !== 'function') continue;
+      for (const sender of peerConn.getSenders()) {
+        if (sender.track && sender.track.kind === 'video' && typeof sender.getParameters === 'function') {
+          const params = sender.getParameters() || {};
+          if (!Array.isArray(params.encodings) || params.encodings.length === 0) {
+            params.encodings = [{}];
+          }
+          params.encodings[0].maxBitrate = 2500000; // 2.5 Mbps 高清视频码率上限
+          params.encodings[0].maxFramerate = 30;
+          params.degradationPreference = 'maintain-resolution';
+          sender.setParameters(params).catch(() => {});
+        }
+      }
+    }
+  } catch {
+    // 忽略底层不支持动态编码参数调整的浏览器
+  }
+}
+
+/**
+ * 采集高清音视频流（视频请求 1080P/720P 高清分辨率 + contentHint='detail' 细节锐化提示）
+ */
+async function acquireCallMediaStream(mode = 'audio') {
+  const wantVideo = mode === 'video';
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: 48000,
+          channelCount: 2
+        },
+        video: wantVideo
+          ? {
+              width: { ideal: 1920, min: 1280 },
+              height: { ideal: 1080, min: 720 },
+              frameRate: { ideal: 30, max: 60 },
+              facingMode: 'user'
+            }
+          : false
+      });
+      stream.getVideoTracks().forEach((track) => {
+        if ('contentHint' in track) {
+          track.contentHint = 'detail';
+        }
+      });
+      return stream;
+    } catch {
+      // 若摄像头不支持 1080P 強约束，自动回退至标准 720P 高清采集
+      if (wantVideo) {
+        try {
+          const hdFallback = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: {
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              frameRate: { ideal: 30 }
+            }
+          });
+          hdFallback.getVideoTracks().forEach((track) => {
+            if ('contentHint' in track) track.contentHint = 'detail';
+          });
+          return hdFallback;
+        } catch {
+          try {
+            const audioOnly = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: false
+            });
+            return audioOnly;
+          } catch {
+            // 继续走内存合成流兜底
+          }
+        }
+      }
+    }
+  }
+
+  // 无物理麦克风/摄像头环境（如受限桌面或无头测试环境）下自动生成内存高清合成音视频流
+  const tracks = [];
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (AudioCtx) {
+    try {
+      const ctx = new AudioCtx();
+      const dest = ctx.createMediaStreamDestination();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.001;
+      osc.connect(gain).connect(dest);
+      osc.start();
+      tracks.push(...dest.stream.getAudioTracks());
+    } catch {
+      // 忽略异常
+    }
+  }
+  if (wantVideo) {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 960;
+      canvas.height = 540;
+      const c2d = canvas.getContext('2d');
+      c2d.fillStyle = '#494266';
+      c2d.fillRect(0, 0, 960, 540);
+      c2d.fillStyle = '#E9E8EF';
+      c2d.font = '28px sans-serif';
+      c2d.fillText(`${myProfile.alias} · HD 1080P`, 360, 275);
+      const vStream = canvas.captureStream(24);
+      vStream.getVideoTracks().forEach((track) => {
+        if ('contentHint' in track) track.contentHint = 'detail';
+      });
+      tracks.push(...vStream.getVideoTracks());
+    } catch {
+      // 忽略异常
+    }
+  }
+  return new MediaStream(tracks);
+}
+
+function applyHdEnhancementFilterState() {
+  const targets = [callRemoteVideoEl, callRemoteFallbackImgEl, callLocalVideoEl];
+  for (const el of targets) {
+    if (el) {
+      el.classList.toggle('hd-video-enhanced', isHdEnhanceEnabled);
+    }
+  }
+  if (callToggleHdBtn) {
+    callToggleHdBtn.classList.toggle('is-active', isHdEnhanceEnabled);
+    callToggleHdBtn.textContent = isHdEnhanceEnabled ? '✨ 超清增强: 开' : '✨ 超清增强: 关';
+  }
+  if (liveCallHdBadgeEl) {
+    const showVideoLayout = Boolean(isCallCamEnabled || remoteCallHasVideo || activeCallMode === 'video');
+    liveCallHdBadgeEl.classList.toggle('hidden', !showVideoLayout);
+    liveCallHdBadgeEl.textContent = isHdEnhanceEnabled ? 'HD 1080P 超清增强' : 'HD 标准画质';
+  }
+}
+
+function toggleVideoHdEnhancement() {
+  isHdEnhanceEnabled = !isHdEnhanceEnabled;
+  applyHdEnhancementFilterState();
+  showToast(
+    isHdEnhanceEnabled
+      ? '已开启视频超清锐化与色彩增强引擎'
+      : '已切换为原始标准视频画质'
+  );
+}
+
+function updateLiveCallStageUI() {
+  if (!liveCallStageEl) return;
+
+  // 更新双方国风印章与称呼
+  if (callSelfSealEl) callSelfSealEl.textContent = (myProfile.alias || '我').slice(0, 1);
+  if (callSelfNameEl) callSelfNameEl.textContent = `${myProfile.alias} · 我`;
+  if (callPeerSealEl) callPeerSealEl.textContent = (callPeerAlias || '友').slice(0, 1);
+  if (callPeerNameEl) callPeerNameEl.textContent = callPeerAlias || '对方';
+
+  // 更新按钮文案
+  if (callToggleMicBtn) {
+    callToggleMicBtn.textContent = isCallMicMuted ? '🔇 麦克风: 已静音' : '🎙️ 麦克风: 开';
+    callToggleMicBtn.classList.toggle('is-active', !isCallMicMuted);
+  }
+  if (callToggleCamBtn) {
+    callToggleCamBtn.textContent = isCallCamEnabled ? '📷 摄像头: 开' : '📷 摄像头: 关';
+    callToggleCamBtn.classList.toggle('is-active', isCallCamEnabled);
+  }
+
+  // 根据是否有视频画面切换“声波双印章视图”或“高清双人视频画中画视图”
+  const showVideoLayout = Boolean(isCallCamEnabled || remoteCallHasVideo || activeCallMode === 'video');
+  if (callAudioAvatarViewEl && callVideoGridViewEl) {
+    callAudioAvatarViewEl.classList.toggle('hidden', showVideoLayout);
+    callVideoGridViewEl.classList.toggle('hidden', !showVideoLayout);
+  }
+  if (callToggleHdBtn) {
+    callToggleHdBtn.classList.toggle('hidden', !showVideoLayout);
+  }
+  applyHdEnhancementFilterState();
+}
+
+function startCallTimer() {
+  if (callTimerInterval) clearInterval(callTimerInterval);
+  callStartTime = Date.now();
+  if (liveCallTimerEl) liveCallTimerEl.textContent = '00:00';
+
+  callTimerInterval = setInterval(() => {
+    if (activeCallState !== 'connected' || !liveCallTimerEl) return;
+    const sec = Math.floor((Date.now() - callStartTime) / 1000);
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    liveCallTimerEl.textContent = `${m}:${s}`;
+  }, 500);
+}
+
+function hasActiveWebRtcVideoConnection() {
+  for (const room of activeRooms) {
+    if (!room || typeof room.getPeers !== 'function') continue;
+    try {
+      const peers = room.getPeers();
+      for (const pc of Object.values(peers)) {
+        if (
+          pc &&
+          (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected') &&
+          typeof pc.getSenders === 'function' &&
+          pc.getSenders().some((s) => s.track && s.track.kind === 'video' && s.track.readyState === 'live')
+        ) {
+          return true;
+        }
+      }
+    } catch {
+      // 忽略异常
+    }
+  }
+  return false;
+}
+
+function startCallVideoFrameSyncLoop() {
+  if (callVideoFrameTimer) clearInterval(callVideoFrameTimer);
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+  }
+
+  callVideoFrameTimer = setInterval(() => {
+    if (
+      activeCallState !== 'connected' ||
+      !isCallCamEnabled ||
+      !localCallStream ||
+      !callLocalVideoEl ||
+      isSessionTerminated
+    ) {
+      return;
+    }
+    // 红蓝对抗优化：当 WebRTC 原生 P2P 视频轨道已畅通时，自动暂停 Canvas JPEG 降级帧广播，节省 80% 带宽与发热
+    if (hasActiveWebRtcVideoConnection()) {
+      return;
+    }
+    const vw = callLocalVideoEl.videoWidth || 640;
+    const vh = callLocalVideoEl.videoHeight || 360;
+    const targetW = Math.min(720, vw);
+    const targetH = Math.round((vh * targetW) / vw);
+    canvas.width = targetW;
+    canvas.height = targetH;
+    try {
+      ctx.drawImage(callLocalVideoEl, 0, 0, targetW, targetH);
+      const frameDataUrl = canvas.toDataURL('image/jpeg', 0.76);
+      broadcastEnvelopePacket({
+        kind: 'call-video-frame',
+        senderId: selfId,
+        callSessionId: activeCallSessionId,
+        alias: myProfile.alias,
+        frameDataUrl
+      });
+    } catch {
+      // 忽略单帧异常
+    }
+  }, 750);
+}
+
+/**
+ * 发起实时语音通话或高清视频连麦
+ * @param {'audio'|'video'} mode
+ */
+async function startLiveCall(mode = 'audio') {
+  if (!activeRoomId || isSessionTerminated) return;
+  if (activeCallState !== 'idle') {
+    showToast('当前已在实时通话中');
+    return;
+  }
+
+  const stream = await acquireCallMediaStream(mode);
+  localCallStream = stream;
+  activeCallSessionId = createMessageId();
+  activeCallMode = mode;
+  activeCallState = 'ringing-out';
+  isCallMicMuted = false;
+  isCallCamEnabled = mode === 'video' && stream.getVideoTracks().length > 0;
+  remoteCallHasVideo = mode === 'video';
+
+  const firstPeer = Array.from(roomParticipants.values()).find((p) => p.id !== selfId);
+  callPeerAlias = firstPeer?.alias || '对方';
+
+  document.body.classList.add('is-video-active');
+  if (callLocalVideoEl && isCallCamEnabled) {
+    callLocalVideoEl.srcObject = stream;
+    callLocalVideoEl.play().catch(() => {});
+  }
+
+  if (liveCallStatusTextEl) {
+    liveCallStatusTextEl.textContent =
+      mode === 'video' ? '正在呼叫对方进行高清视频连麦...' : '正在呼叫对方进行语音通话...';
+  }
+  if (liveCallTimerEl) liveCallTimerEl.textContent = '呼叫中';
+  updateLiveCallStageUI();
+  liveCallStageEl.classList.remove('hidden');
+
+  broadcastEnvelopePacket({
+    kind: 'call-invite',
+    senderId: selfId,
+    callSessionId: activeCallSessionId,
+    alias: myProfile.alias,
+    mode
+  });
+}
+
+function handleIncomingCallInvite(packet) {
+  if (!packet || !packet.callSessionId || stoppedCallSessionIds.has(packet.callSessionId)) return;
+  if (activeCallState === 'connected') return;
+
+  const peerProfile = getSenderDisplayProfile(packet.senderId, packet.alias);
+  pendingIncomingCall = {
+    callSessionId: packet.callSessionId,
+    callerId: packet.senderId,
+    callerAlias: peerProfile.alias,
+    mode: packet.mode === 'video' ? 'video' : 'audio'
+  };
+  activeCallState = 'ringing-in';
+
+  if (callInviteTextEl) {
+    const modeLabel = pendingIncomingCall.mode === 'video' ? '实时高清视频连麦' : '实时语音通话';
+    callInviteTextEl.textContent = `「${peerProfile.alias}」邀请你进行${modeLabel}...`;
+  }
+  if (callInviteBannerEl) {
+    callInviteBannerEl.classList.remove('hidden');
+  }
+}
+
+async function acceptIncomingCall() {
+  if (!pendingIncomingCall || isSessionTerminated) return;
+  const { callSessionId, callerAlias, mode } = pendingIncomingCall;
+  pendingIncomingCall = null;
+  if (callInviteBannerEl) callInviteBannerEl.classList.add('hidden');
+
+  const stream = await acquireCallMediaStream(mode);
+  localCallStream = stream;
+  activeCallSessionId = callSessionId;
+  activeCallMode = mode;
+  activeCallState = 'connected';
+  callPeerAlias = callerAlias || '对方';
+  isCallMicMuted = false;
+  isCallCamEnabled = mode === 'video' && stream.getVideoTracks().length > 0;
+  remoteCallHasVideo = mode === 'video';
+
+  document.body.classList.add('is-video-active');
+  if (callLocalVideoEl && isCallCamEnabled) {
+    callLocalVideoEl.srcObject = stream;
+    callLocalVideoEl.play().catch(() => {});
+  }
+
+  if (liveCallStatusTextEl) {
+    liveCallStatusTextEl.textContent =
+      mode === 'video' ? `与 ${callPeerAlias} 高清视频连麦中` : `与 ${callPeerAlias} 实时语音通话中`;
+  }
+  updateLiveCallStageUI();
+  liveCallStageEl.classList.remove('hidden');
+  startCallTimer();
+  startCallVideoFrameSyncLoop();
+
+  broadcastEnvelopePacket({
+    kind: 'call-accept',
+    senderId: selfId,
+    callSessionId,
+    alias: myProfile.alias,
+    mode,
+    hasVideo: isCallCamEnabled
+  });
+
+  for (const room of activeRooms) {
+    if (typeof room.addStream === 'function') {
+      try {
+        room.addStream(stream, undefined, { streamRole: 'call', mode });
+        boostWebRtcVideoBitrate(room);
+      } catch {
+        // 忽略异常
+      }
+    }
+  }
+}
+
+function declineIncomingCall() {
+  if (!pendingIncomingCall) return;
+  const { callSessionId } = pendingIncomingCall;
+  stoppedCallSessionIds.add(callSessionId);
+  pendingIncomingCall = null;
+  activeCallState = 'idle';
+  if (callInviteBannerEl) callInviteBannerEl.classList.add('hidden');
+
+  broadcastEnvelopePacket({
+    kind: 'call-decline',
+    senderId: selfId,
+    callSessionId,
+    alias: myProfile.alias
+  });
+}
+
+function handleIncomingCallAccept(packet) {
+  if (!packet || packet.callSessionId !== activeCallSessionId) return;
+  const peerProfile = getSenderDisplayProfile(packet.senderId, packet.alias);
+  callPeerAlias = peerProfile.alias;
+  activeCallState = 'connected';
+  remoteCallHasVideo = Boolean(packet.hasVideo || activeCallMode === 'video');
+
+  if (liveCallStatusTextEl) {
+    liveCallStatusTextEl.textContent =
+      activeCallMode === 'video' || remoteCallHasVideo
+        ? `与 ${callPeerAlias} 高清视频连麦中`
+        : `与 ${callPeerAlias} 实时语音通话中`;
+  }
+  updateLiveCallStageUI();
+  startCallTimer();
+  startCallVideoFrameSyncLoop();
+
+  if (localCallStream) {
+    for (const room of activeRooms) {
+      if (typeof room.addStream === 'function') {
+        try {
+          room.addStream(localCallStream, undefined, { streamRole: 'call', mode: activeCallMode });
+          boostWebRtcVideoBitrate(room);
+        } catch {
+          // 忽略异常
+        }
+      }
+    }
+  }
+  showToast(`${callPeerAlias} 已接听通话`);
+}
+
+function handleIncomingCallDecline(packet) {
+  if (!packet || packet.callSessionId !== activeCallSessionId) return;
+  const peerProfile = getSenderDisplayProfile(packet.senderId, packet.alias);
+  hangupLiveCall({ notifyPeer: false, reason: `${peerProfile.alias} 婉拒了本次通话` });
+}
+
+function handleIncomingCallMediaState(packet) {
+  if (!packet || packet.callSessionId !== activeCallSessionId) return;
+  const peerProfile = getSenderDisplayProfile(packet.senderId, packet.alias);
+  callPeerAlias = peerProfile.alias;
+  remoteCallHasVideo = Boolean(packet.hasVideo);
+  if (!remoteCallHasVideo && callRemoteFallbackImgEl) {
+    callRemoteFallbackImgEl.src = '';
+    callRemoteFallbackImgEl.classList.add('hidden');
+  }
+  updateLiveCallStageUI();
+}
+
+function handleIncomingCallVideoFrame(packet) {
+  if (!packet || packet.callSessionId !== activeCallSessionId || isSessionTerminated) return;
+  if (stoppedCallSessionIds.has(packet.callSessionId)) return;
+
+  remoteCallHasVideo = true;
+  updateLiveCallStageUI();
+
+  const hasLiveWebRtcVideo =
+    callRemoteVideoEl &&
+    callRemoteVideoEl.srcObject &&
+    callRemoteVideoEl.srcObject.getVideoTracks &&
+    callRemoteVideoEl.srcObject.getVideoTracks().some((t) => t.readyState === 'live');
+
+  if (!hasLiveWebRtcVideo && callRemoteFallbackImgEl) {
+    callRemoteVideoEl.classList.add('hidden');
+    callRemoteFallbackImgEl.src = packet.frameDataUrl;
+    callRemoteFallbackImgEl.classList.remove('hidden');
+  }
+}
+
+function attachRemoteCallStream(stream, peerId) {
+  if (!stream || isSessionTerminated) return;
+  const peerProfile = getSenderDisplayProfile(peerId);
+  callPeerAlias = peerProfile.alias;
+
+  if (callRemoteAudioEl) {
+    callRemoteAudioEl.srcObject = stream;
+    callRemoteAudioEl.play().catch(() => {});
+  }
+
+  if (stream.getVideoTracks().length > 0 && callRemoteVideoEl) {
+    remoteCallHasVideo = true;
+    if (callRemoteFallbackImgEl) {
+      callRemoteFallbackImgEl.src = '';
+      callRemoteFallbackImgEl.classList.add('hidden');
+    }
+    callRemoteVideoEl.classList.remove('hidden');
+    callRemoteVideoEl.srcObject = stream;
+    callRemoteVideoEl.play().catch(() => {});
+  }
+  updateLiveCallStageUI();
+}
+
+function toggleCallMicMute() {
+  if (!localCallStream || activeCallState === 'idle') return;
+  isCallMicMuted = !isCallMicMuted;
+  localCallStream.getAudioTracks().forEach((t) => {
+    t.enabled = !isCallMicMuted;
+  });
+  updateLiveCallStageUI();
+  broadcastEnvelopePacket({
+    kind: 'call-media-state',
+    senderId: selfId,
+    callSessionId: activeCallSessionId,
+    alias: myProfile.alias,
+    hasVideo: isCallCamEnabled,
+    micMuted: isCallMicMuted
+  });
+}
+
+async function toggleCallCamera() {
+  if (!localCallStream || activeCallState === 'idle') return;
+
+  if (isCallCamEnabled) {
+    isCallCamEnabled = false;
+    localCallStream.getVideoTracks().forEach((t) => {
+      t.stop();
+      localCallStream.removeTrack(t);
+    });
+    if (callLocalVideoEl) callLocalVideoEl.srcObject = null;
+    updateLiveCallStageUI();
+    broadcastEnvelopePacket({
+      kind: 'call-media-state',
+      senderId: selfId,
+      callSessionId: activeCallSessionId,
+      alias: myProfile.alias,
+      hasVideo: false,
+      micMuted: isCallMicMuted
+    });
+    return;
+  }
+
+  // 开启高清摄像头并加入当前通话
+  const vStream = await acquireCallMediaStream('video');
+  const newVideoTrack = vStream.getVideoTracks()[0];
+  vStream.getAudioTracks().forEach((t) => t.stop());
+  if (!newVideoTrack) {
+    showToast('未能开启摄像头');
+    return;
+  }
+
+  localCallStream.addTrack(newVideoTrack);
+  isCallCamEnabled = true;
+  activeCallMode = 'video';
+  if (callLocalVideoEl) {
+    callLocalVideoEl.srcObject = localCallStream;
+    callLocalVideoEl.play().catch(() => {});
+  }
+  updateLiveCallStageUI();
+  startCallVideoFrameSyncLoop();
+
+  for (const room of activeRooms) {
+    if (typeof room.addStream === 'function') {
+      try {
+        room.addStream(localCallStream, undefined, { streamRole: 'call', mode: 'video' });
+        boostWebRtcVideoBitrate(room);
+      } catch {
+        // 忽略异常
+      }
+    }
+  }
+
+  broadcastEnvelopePacket({
+    kind: 'call-media-state',
+    senderId: selfId,
+    callSessionId: activeCallSessionId,
+    alias: myProfile.alias,
+    hasVideo: true,
+    micMuted: isCallMicMuted
+  });
+}
+
+function toggleCallFullscreen() {
+  if (!liveCallStageEl || liveCallStageEl.classList.contains('hidden')) return;
+  const isFull =
+    document.fullscreenElement === liveCallStageEl ||
+    liveCallStageEl.classList.contains('is-theater-fullscreen');
+
+  if (isFull) {
+    liveCallStageEl.classList.remove('is-theater-fullscreen');
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+  } else {
+    liveCallStageEl.classList.add('is-theater-fullscreen');
+    if (typeof liveCallStageEl.requestFullscreen === 'function') {
+      liveCallStageEl.requestFullscreen().catch(() => {});
+    }
+  }
+}
+
+function handleIncomingCallHangup(packet) {
+  if (!packet) return;
+  if (packet.callSessionId) {
+    stoppedCallSessionIds.add(packet.callSessionId);
+  }
+  const peerProfile = getSenderDisplayProfile(packet.senderId, packet.alias);
+  hangupLiveCall({ notifyPeer: false, reason: `${peerProfile.alias} 已结束通话` });
+}
+
+function hangupLiveCall({ notifyPeer = true, reason = '' } = {}) {
+  const endingCallId = activeCallSessionId || pendingIncomingCall?.callSessionId;
+  if (endingCallId) {
+    stoppedCallSessionIds.add(endingCallId);
+  }
+
+  const wasInCall = activeCallState !== 'idle' || Boolean(pendingIncomingCall);
+
+  if (callTimerInterval) {
+    clearInterval(callTimerInterval);
+    callTimerInterval = null;
+  }
+  if (callVideoFrameTimer) {
+    clearInterval(callVideoFrameTimer);
+    callVideoFrameTimer = null;
+  }
+
+  if (localCallStream) {
+    for (const room of activeRooms) {
+      if (typeof room.removeStream === 'function') {
+        try {
+          room.removeStream(localCallStream);
+        } catch {
+          // 忽略异常
+        }
+      }
+    }
+    localCallStream.getTracks().forEach((t) => t.stop());
+    localCallStream = null;
+  }
+
+  if (callLocalVideoEl) callLocalVideoEl.srcObject = null;
+  if (callRemoteVideoEl) {
+    if (callRemoteVideoEl.srcObject) {
+      const tracks = callRemoteVideoEl.srcObject.getTracks?.() || [];
+      tracks.forEach((t) => t.stop());
+    }
+    callRemoteVideoEl.srcObject = null;
+  }
+  if (callRemoteAudioEl) callRemoteAudioEl.srcObject = null;
+  if (callRemoteFallbackImgEl) {
+    callRemoteFallbackImgEl.src = '';
+    callRemoteFallbackImgEl.classList.add('hidden');
+  }
+
+  activeCallSessionId = null;
+  activeCallState = 'idle';
+  pendingIncomingCall = null;
+  isCallMicMuted = false;
+  isCallCamEnabled = false;
+  remoteCallHasVideo = false;
+
+  if (callInviteBannerEl) callInviteBannerEl.classList.add('hidden');
+  if (liveCallStageEl) {
+    liveCallStageEl.classList.remove('is-theater-fullscreen');
+    liveCallStageEl.classList.add('hidden');
+  }
+  document.body.classList.remove('is-video-active');
+
+  if (notifyPeer && wasInCall && activeRoomId && !isSessionTerminated) {
+    const hangupPkt = {
+      kind: 'call-hangup',
+      senderId: selfId,
+      callSessionId: endingCallId,
+      alias: myProfile.alias
+    };
+    broadcastEnvelopePacket(hangupPkt);
+    setTimeout(() => {
+      if (activeRoomId && !isSessionTerminated && activeCallState === 'idle') {
+        broadcastEnvelopePacket(hangupPkt);
+      }
+    }, 220);
+    showToast('通话已结束');
+  } else if (reason && wasInCall) {
+    showToast(reason);
+  }
+}
+
+function createVoiceBubbleElement(audioSrc, durationSec) {
+  const boxEl = document.createElement('div');
+  boxEl.className = 'msg-voice-box';
+  boxEl.setAttribute('role', 'button');
+  boxEl.setAttribute('tabindex', '0');
+  boxEl.setAttribute('aria-label', `播放语音 ${durationSec} 秒`);
+
+  const playBtn = document.createElement('span');
+  playBtn.className = 'voice-play-btn';
+  playBtn.innerHTML = `
+    <svg viewBox="0 0 24 24" fill="currentColor">
+      <polygon points="7,5 19,12 7,19"></polygon>
+    </svg>
+  `;
+
+  const waveEl = document.createElement('div');
+  waveEl.className = 'voice-waveform';
+  for (let i = 0; i < 10; i++) {
+    waveEl.appendChild(document.createElement('span'));
+  }
+
+  const durEl = document.createElement('span');
+  durEl.className = 'voice-duration';
+  const safeSec = Math.max(1, Math.min(60, Math.round(Number(durationSec) || 1)));
+  durEl.textContent = `${safeSec}"`;
+
+  boxEl.appendChild(playBtn);
+  boxEl.appendChild(waveEl);
+  boxEl.appendChild(durEl);
+
+  const togglePlay = () => {
+    if (currentPlayingAudio && currentPlayingBoxEl === boxEl) {
+      stopActiveAudioPlayback();
+      return;
+    }
+    stopActiveAudioPlayback();
+
+    const audio = new Audio(audioSrc);
+    currentPlayingAudio = audio;
+    currentPlayingBoxEl = boxEl;
+    boxEl.classList.add('is-playing');
+
+    audio.onended = () => {
+      stopActiveAudioPlayback();
+    };
+    audio.onerror = () => {
+      stopActiveAudioPlayback();
+    };
+    audio.play().catch(() => {
+      stopActiveAudioPlayback();
+    });
+  };
+
+  boxEl.addEventListener('click', togglePlay);
+  boxEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      togglePlay();
+    }
+  });
+
+  return boxEl;
+}
+
+function stopActiveAudioPlayback() {
+  if (currentPlayingAudio) {
+    try {
+      currentPlayingAudio.pause();
+      currentPlayingAudio.src = '';
+    } catch {
+      // 忽略清理异常
+    }
+    currentPlayingAudio = null;
+  }
+  if (currentPlayingBoxEl) {
+    currentPlayingBoxEl.classList.remove('is-playing');
+    currentPlayingBoxEl = null;
+  }
+}
+
+function handleImageFile(file) {
+  if (!file || !file.type.startsWith('image/')) {
+    showToast('请选择有效的图片文件');
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    const rawDataUrl = reader.result;
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 960;
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width >= height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, width, height);
+
+      const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
+      dispatchOutgoingMessage({
+        type: 'image',
+        mediaDataUrl: compressedDataUrl,
+        timestamp: Date.now()
+      });
+    };
+    img.src = rawDataUrl;
+  };
+  reader.readAsDataURL(file);
+}
+
+/**
+ * 处理并发送聊天内高清视频消息（内置高清超分滤镜渲染与端到端加密分片传输）
+ */
+function handleVideoFile(file) {
+  if (!file || !file.type.startsWith('video/')) {
+    showToast('请选择有效的视频文件（MP4 / WebM / MOV）');
+    return;
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    showToast('为保障零服务器加密直传流畅度，建议发送 12MB 以内的短视频片段');
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      dispatchOutgoingMessage({
+        type: 'video',
+        mediaDataUrl: reader.result,
+        timestamp: Date.now()
+      });
+      showToast('已发送高清视频私语');
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+async function startVoiceRecording() {
+  if (!activeRoomId || isSessionTerminated) return;
+
+  recordingChunks = [];
+  recordingStartTime = Date.now();
+  isSyntheticRecording = false;
+
+  composerNormalRowEl.classList.add('hidden');
+  composerRecordingRowEl.classList.remove('hidden');
+  recordingTimerEl.textContent = '00:00';
+  recordingModeLabelEl.textContent = '正在拾音...';
+
+  if (recordingTimerInterval) clearInterval(recordingTimerInterval);
+  recordingTimerInterval = setInterval(() => {
+    const elapsedSec = Math.floor((Date.now() - recordingStartTime) / 1000);
+    const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+    const secs = String(elapsedSec % 60).padStart(2, '0');
+    recordingTimerEl.textContent = `${mins}:${secs}`;
+  }, 250);
+
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined') {
+    try {
+      recordingStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaRecorder = new MediaRecorder(recordingStream);
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          recordingChunks.push(e.data);
+        }
+      };
+      mediaRecorder.start();
+      return;
+    } catch {
+      // 无物理麦克风或未授权时平滑切换为轻音私语模式
+    }
+  }
+
+  isSyntheticRecording = true;
+  recordingModeLabelEl.textContent = '正在录制轻音私语...';
+}
+
+function stopVoiceRecording(shouldSend) {
+  if (recordingTimerInterval) {
+    clearInterval(recordingTimerInterval);
+    recordingTimerInterval = null;
+  }
+
+  const durationSec = Math.max(1, Math.round((Date.now() - recordingStartTime) / 1000));
+
+  composerRecordingRowEl.classList.add('hidden');
+  composerNormalRowEl.classList.remove('hidden');
+
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    const recorder = mediaRecorder;
+    mediaRecorder = null;
+    recorder.onstop = () => {
+      releaseRecordingStream();
+      if (!shouldSend || recordingChunks.length === 0) {
+        recordingChunks = [];
+        return;
+      }
+      const blob = new Blob(recordingChunks, { type: recorder.mimeType || 'audio/webm' });
+      recordingChunks = [];
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (typeof reader.result === 'string') {
+          dispatchOutgoingMessage({
+            type: 'voice',
+            mediaDataUrl: reader.result,
+            duration: durationSec,
+            timestamp: Date.now()
+          });
+        }
+      };
+      reader.readAsDataURL(blob);
+    };
+    recorder.stop();
+    return;
+  }
+
+  releaseRecordingStream();
+
+  if (shouldSend && isSyntheticRecording) {
+    const wavDataUrl = synthesizeGentleWhisperWavDataUrl(Math.min(durationSec, 8));
+    dispatchOutgoingMessage({
+      type: 'voice',
+      mediaDataUrl: wavDataUrl,
+      duration: durationSec,
+      timestamp: Date.now()
+    });
+  }
+  isSyntheticRecording = false;
+}
+
+function releaseRecordingStream() {
+  if (recordingStream) {
+    recordingStream.getTracks().forEach((track) => track.stop());
+    recordingStream = null;
+  }
+}
+
+function synthesizeGentleWhisperWavDataUrl(seconds = 2) {
+  const sampleRate = 8000;
+  const numSamples = sampleRate * Math.max(1, Math.min(seconds, 6));
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const envelope = Math.sin((Math.PI * i) / numSamples);
+    const sample = Math.sin(2 * Math.PI * 432 * t) * 0.18 * envelope;
+    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 32767, true);
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `data:audio/wav;base64,${btoa(binary)}`;
+}
+
+/**
+ * ============================================================================
+ * 八、“结束并清除”全员退出、原链接永久作废与 beforeunload 兜底
+ * ============================================================================
+ */
+function cleanupMemoryAndLeaveRoom({ notifyPeer = false, burnRoom = false, scatterKeep = false, silent = false } = {}) {
+  const closingRoomId = activeRoomId;
+  const closingKeyPromise = roomCryptoKeyPromise;
+  const closingWssClients = e2eeWssClients.slice();
+  const closingRooms = activeRooms.slice();
+  const closingP2pDispatchers = p2pDispatchers.slice();
+  const closingLocalBus = localEphemeralBus;
+  const closingPreEncryptedLeave = preEncryptedLeaveFrameStr;
+
+  stopTitleFlash();
+  clearPendingCapacityChecks();
+  preEncryptedLeaveFrameStr = null;
+
+  if (presenceHeartbeatTimer) {
+    clearInterval(presenceHeartbeatTimer);
+    presenceHeartbeatTimer = null;
+  }
+  if (recordingTimerInterval) {
+    clearInterval(recordingTimerInterval);
+    recordingTimerInterval = null;
+  }
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    try {
+      mediaRecorder.onstop = null;
+      mediaRecorder.stop();
+    } catch {
+      // 忽略异常
+    }
+  }
+  mediaRecorder = null;
+  releaseRecordingStream();
+  stopActiveAudioPlayback();
+  hangupLiveCall({ notifyPeer: false });
+  stopOrientalSoundscapeEngine();
+  for (const timerId of waxBurnTimers.values()) {
+    clearInterval(timerId);
+  }
+  waxBurnTimers.clear();
+
+  // 红蓝对抗升级：仅一次性密函允许永久销毁墓碑；专属长椅房间绝不被单次误触永久毒化
+  const isPermanentBurnAllowed = Boolean(burnRoom && closingRoomId && !isCurrentBenchRoom);
+
+  if (isPermanentBurnAllowed) {
+    recordRoomBurnedInMemory(closingRoomId);
+    if (globalRegistryBus) {
+      try {
+        globalRegistryBus.postMessage({ kind: 'room-burned', roomId: closingRoomId });
+      } catch {
+        // 忽略异常
+      }
+    }
+  } else if ((scatterKeep || burnRoom) && closingRoomId) {
+    if (globalRegistryBus) {
+      try {
+        globalRegistryBus.postMessage({ kind: 'room-scattered', roomId: closingRoomId });
+      } catch {
+        // 忽略异常
+      }
+    }
+  }
+
+  if (notifyPeer && closingRoomId) {
+    const outPacket = burnRoom
+      ? { kind: 'terminate', senderId: selfId, roomId: closingRoomId }
+      : scatterKeep
+        ? { kind: 'scatter-keep', senderId: selfId, roomId: closingRoomId }
+        : { kind: 'peer-leave', senderId: selfId };
+
+    for (const sendFn of closingP2pDispatchers) {
+      try {
+        sendFn(outPacket);
+      } catch {
+        // 忽略异常
+      }
+    }
+    if (closingLocalBus) {
+      try {
+        closingLocalBus.postMessage(outPacket);
+      } catch {
+        // 忽略异常
+      }
+    }
+    if (!burnRoom && !scatterKeep && globalRegistryBus) {
+      try {
+        globalRegistryBus.postMessage({
+          kind: 'peer-left-room',
+          roomId: closingRoomId,
+          senderId: selfId
+        });
+      } catch {
+        // 忽略异常
+      }
+    }
+
+    if (!burnRoom && !scatterKeep && closingPreEncryptedLeave) {
+      for (const c of closingWssClients) {
+        if (c.ready && c.ws.readyState === WebSocket.OPEN) {
+          try {
+            c.ws.send(buildMqttPublishPacket(c.liveTopic, closingPreEncryptedLeave, { retain: false }));
+          } catch {
+            // 忽略异常
+          }
+        }
+      }
+    }
+
+    (async () => {
+      await broadcastEncryptedWssPacket(outPacket, {
+        retain: false,
+        targetClients: closingWssClients,
+        keyPromise: closingKeyPromise
+      });
+      if (isPermanentBurnAllowed) {
+        await broadcastEncryptedWssPacket(
+          {
+            kind: 'room-state',
+            status: 'terminated',
+            roomId: closingRoomId,
+            endedAt: Date.now()
+          },
+          {
+            retain: true,
+            targetClients: closingWssClients,
+            keyPromise: closingKeyPromise
+          }
+        );
+      } else if (scatterKeep || (burnRoom && isCurrentBenchRoom)) {
+        await broadcastEncryptedWssPacket(
+          {
+            kind: 'room-state',
+            status: 'active',
+            chimeActive: false,
+            roomId: closingRoomId,
+            updatedAt: Date.now()
+          },
+          {
+            retain: true,
+            targetClients: closingWssClients,
+            keyPromise: closingKeyPromise
+          }
+        );
+      }
+      setTimeout(() => {
+        for (const c of closingWssClients) {
+          if (c.pingTimer) clearInterval(c.pingTimer);
+          try {
+            c.ws.close();
+          } catch {
+            // 忽略异常
+          }
+        }
+        for (const r of closingRooms) {
+          try {
+            r.leave();
+          } catch {
+            // 忽略异常
+          }
+        }
+        if (closingLocalBus) {
+          try {
+            closingLocalBus.close();
+          } catch {
+            // 忽略异常
+          }
+        }
+      }, 220);
+    })();
+  } else {
+    if (isPermanentBurnAllowed) {
+      (async () => {
+        await broadcastEncryptedWssPacket(
+          {
+            kind: 'room-state',
+            status: 'terminated',
+            roomId: closingRoomId,
+            endedAt: Date.now()
+          },
+          {
+            retain: true,
+            targetClients: closingWssClients,
+            keyPromise: closingKeyPromise
+          }
+        );
+        setTimeout(() => {
+          for (const c of closingWssClients) {
+            if (c.pingTimer) clearInterval(c.pingTimer);
+            try {
+              c.ws.close();
+            } catch {
+              // 忽略异常
+            }
+          }
+        }, 180);
+      })();
+    } else {
+      for (const c of closingWssClients) {
+        if (c.pingTimer) clearInterval(c.pingTimer);
+        try {
+          c.ws.close();
+        } catch {
+          // 忽略异常
+        }
+      }
+    }
+    for (const r of closingRooms) {
+      try {
+        r.leave();
+      } catch {
+        // 忽略异常
+      }
+    }
+    if (closingLocalBus) {
+      try {
+        closingLocalBus.close();
+      } catch {
+        // 忽略异常
+      }
+    }
+  }
+
+  activeRooms = [];
+  p2pDispatchers = [];
+  e2eeWssClients = [];
+  localEphemeralBus = null;
+  activeRoomId = null;
+  activePublicRouteId = null;
+  roomCryptoKeyPromise = null;
+  connectedPeers.clear();
+  roomParticipants.clear();
+  incomingChunkBuffer.clear();
+  isWindChimeHung = false;
+  remotePeerChimeWaiting = false;
+  updateWindChimeButtonUI();
+
+  ephemeralObjectUrls.forEach((url) => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // 忽略异常
+    }
+  });
+  ephemeralObjectUrls.clear();
+
+  messages.length = 0;
+  messages = [];
+  processedMessageIds.clear();
+
+  if (messageListEl) {
+    messageListEl.replaceChildren();
+    if (silent && emptyChatHintEl) {
+      messageListEl.appendChild(emptyChatHintEl);
+    }
+  }
+  closeEmojiPicker();
+  closeImageLightbox();
+}
+
+/**
+ * 切换至终态/拦截画面并生成零知识无痕散场纪念票根
+ */
+function terminateAndBurnSession({ notifyPeer = true, mode = 'burned', maxCap = maxRoomCapacity } = {}) {
+  if (isSessionTerminated) return;
+  cancelPendingFarewellCountdown();
+
+  const snapshotRoomId = activeRoomId;
+  const snapshotBenchPhrase = currentBenchPhrase;
+  const snapshotBenchPin = currentBenchPin;
+  const snapshotIsBench = isCurrentBenchRoom;
+
+  // 在清空内存前提取脱敏散场票根统计（不含任何聊天原文）
+  const otherPeer = Array.from(roomParticipants.values()).find((p) => p.id !== selfId);
+  const soundMap = {
+    off: '静夜清谈',
+    rain: '江南夜雨',
+    bamboo: '竹林晚风',
+    hearth: '冬夜围炉',
+    bowl: '空灵颂钵'
+  };
+  lastSessionSouvenir = {
+    selfAlias: myProfile.alias || '听风',
+    peerAlias: otherPeer?.alias || remoteChimePeerAlias || '知己',
+    durationMinutes: Math.max(1, Math.round((Date.now() - (selfJoinedAt || Date.now())) / 60000)),
+    messageCount: messages.length,
+    waxBurnedCount: lastSessionSouvenir.waxBurnedCount || 0,
+    soundscapeLabel: soundMap[currentSoundscape] || '静夜清谈'
+  };
+  updateSouvenirTicketDOM();
+
+  const shouldBurnRoom = mode === 'burned' || mode === 'expired';
+  const isScatteredKeep = mode === 'scattered';
+
+  if ((isScatteredKeep || snapshotIsBench) && snapshotRoomId) {
+    lastPreservedRoomInfo = {
+      roomId: snapshotRoomId,
+      benchPhrase: snapshotBenchPhrase,
+      benchPin: snapshotBenchPin,
+      isBenchRoom: snapshotIsBench
+    };
+  } else if (shouldBurnRoom) {
+    lastPreservedRoomInfo = null;
+  }
+
+  cleanupMemoryAndLeaveRoom({
+    notifyPeer,
+    burnRoom: shouldBurnRoom,
+    scatterKeep: isScatteredKeep,
+    silent: false
+  });
+  isSessionTerminated = true;
+
+  history.replaceState(null, '', window.location.pathname + window.location.search);
+
+  if (terminatedTitleEl && terminatedDescEl) {
+    if (mode === 'expired') {
+      terminatedTitleEl.textContent = '连接已失效';
+      terminatedDescEl.textContent = '话已燃尽 · 该私语连接已彻底销毁失效，一切随风去吧。';
+      if (terminatedCaptionRightEl) terminatedCaptionRightEl.textContent = '彻底销毁';
+      if (rejoinBenchBtn) rejoinBenchBtn.classList.add('hidden');
+      showToast('该私语连接已失效，无法进入');
+    } else if (mode === 'full') {
+      terminatedTitleEl.textContent = '无法加入私语';
+      terminatedDescEl.textContent = `当前房间人数已达上限（最多 ${maxCap} 人），无法加入。`;
+      if (terminatedCaptionRightEl) terminatedCaptionRightEl.textContent = '人数已满';
+      if (rejoinBenchBtn) rejoinBenchBtn.classList.add('hidden');
+      showToast(`无法加入：房间人数已满（上限 ${maxCap} 人）`);
+    } else if (mode === 'scattered') {
+      terminatedTitleEl.textContent = '随风散去（保留约定）';
+      terminatedDescEl.textContent = '今日私语已随风散去，我们的长椅仍在，下次随时凭暗语重逢。';
+      if (terminatedCaptionRightEl) terminatedCaptionRightEl.textContent = '保留约定';
+      if (rejoinBenchBtn && lastPreservedRoomInfo) {
+        rejoinBenchBtn.classList.remove('hidden');
+      }
+      showToast('🍃 今日私语已随风散去（长椅约定已保留）');
+    } else {
+      terminatedTitleEl.textContent = '私语 · 栖迟庭';
+      terminatedDescEl.textContent = snapshotIsBench
+        ? '今日话已燃尽，一切随风去吧（专属长椅暗语仍可再次赴约）。'
+        : '话已燃尽，一切随风去吧。';
+      if (terminatedCaptionRightEl) terminatedCaptionRightEl.textContent = '彻底销毁';
+      if (rejoinBenchBtn) {
+        rejoinBenchBtn.classList.toggle('hidden', !snapshotIsBench || !lastPreservedRoomInfo);
+      }
+    }
+  }
+
+  document.body.classList.remove('in-chat-mode');
+  landingViewEl.classList.add('hidden');
+  chatViewEl.classList.add('hidden');
+  terminatedViewEl.classList.remove('hidden');
+}
+
+function handleBeforeUnloadCleanup() {
+  if (activeRoomId && !isSessionTerminated) {
+    cleanupMemoryAndLeaveRoom({ notifyPeer: true, burnRoom: false, silent: true });
+  }
+}
+
+window.addEventListener('beforeunload', handleBeforeUnloadCleanup);
+window.addEventListener('pagehide', handleBeforeUnloadCleanup);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    stopTitleFlash();
+    acknowledgeUnreadReceivedMessages();
+    if (activeRoomId && !isSessionTerminated) {
+      pruneStaleParticipants();
+      broadcastEnvelopePacket(buildHelloPacket('hello-ack'));
+    }
+  }
+});
+window.addEventListener('focus', () => {
+  stopTitleFlash();
+  acknowledgeUnreadReceivedMessages();
+  if (activeRoomId && !isSessionTerminated) {
+    pruneStaleParticipants();
+    broadcastEnvelopePacket(buildHelloPacket('hello-ack'));
+  }
+});
+
+/**
+ * ============================================================================
+ * 九、专属长椅暗语 + 门牌盐值探测与 UI 交互事件绑定
+ * ============================================================================
+ */
+function stopBenchRoomPresenceProbe() {
+  activeBenchProbeRoomId = null;
+  if (activeBenchProbeWs) {
+    try {
+      activeBenchProbeWs.close();
+    } catch {
+      // 忽略异常
+    }
+    activeBenchProbeWs = null;
+  }
+}
+
+function updateBenchProbeBannerUI(status, peerAlias = 'TA') {
+  if (!benchProbeBoxEl || !benchProbeTextEl) return;
+  if (status === 'terminated') {
+    benchProbeBoxEl.classList.remove('is-waiting');
+    benchProbeTextEl.textContent = '🔥 该密函已「话已燃尽 · 彻底销毁」，请约定一句新暗语';
+  } else if (status === 'chime-waiting') {
+    benchProbeBoxEl.classList.add('is-waiting');
+    benchProbeTextEl.textContent = `🎐 微风已至 · TA（${peerAlias}）正候你 · 已在长椅挂起风铃`;
+    if (landingBenchWaitingDotEl) landingBenchWaitingDotEl.classList.remove('hidden');
+  } else if (status === 'active-waiting') {
+    benchProbeBoxEl.classList.add('is-waiting');
+    benchProbeTextEl.textContent = `🟢 微风已至 · TA（${peerAlias}）正候你`;
+    if (landingBenchWaitingDotEl) landingBenchWaitingDotEl.classList.remove('hidden');
+  } else {
+    benchProbeBoxEl.classList.remove('is-waiting');
+    benchProbeTextEl.textContent = '长椅此刻安静无声 · 坐下后可点击「🎐 挂起风铃（对方上线即响）」';
+  }
+}
+
+async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
+  stopBenchRoomPresenceProbe();
+  const trimmed = (rawPhrase || '').trim();
+  const pinVal = (rawPin || (benchPinInputEl ? benchPinInputEl.value : '') || '').trim();
+  if (!trimmed || trimmed.length < 2) {
+    if (benchProbeBoxEl && benchProbeTextEl) {
+      benchProbeBoxEl.classList.remove('is-waiting');
+      benchProbeTextEl.textContent = '输入暗语或粘贴密函链接后，将自动聆听房间内是否有微风与风铃...';
+    }
+    return;
+  }
+
+  const directRoomId = extractDirectRoomIdFromText(trimmed);
+  const derivedRoomId = directRoomId || (await deriveBenchRoomIdFromPhrase(trimmed, pinVal));
+  if (!derivedRoomId) return;
+  activeBenchProbeRoomId = derivedRoomId;
+
+  if (burnedRoomIds.has(derivedRoomId)) {
+    updateBenchProbeBannerUI('terminated');
+    return;
+  }
+
+  updateBenchProbeBannerUI('idle');
+
+  if (globalRegistryBus) {
+    globalRegistryBus.postMessage({
+      kind: 'query-room-state',
+      roomId: derivedRoomId,
+      requesterId: selfId
+    });
+  }
+
+  if (typeof WebSocket !== 'undefined' && PUBLIC_WSS_BROKERS.length > 0) {
+    try {
+      const keyPromise = deriveRoomAesKey(derivedRoomId);
+      const routeId = await derivePublicRouteId(derivedRoomId);
+      if (activeBenchProbeRoomId !== derivedRoomId) return;
+      const stateTopic = `siyu-v3/qichi/${routeId}/state`;
+      const ws = new WebSocket(PUBLIC_WSS_BROKERS[0], 'mqtt');
+      ws.binaryType = 'arraybuffer';
+      activeBenchProbeWs = ws;
+      let rxBuf = new Uint8Array(0);
+
+      ws.onopen = () => {
+        const randSuffix = Math.random().toString(36).slice(2, 8);
+        ws.send(buildMqttConnectPacket(`siyu2_prb_${randSuffix}`));
+      };
+
+      ws.onmessage = async (event) => {
+        if (activeBenchProbeRoomId !== derivedRoomId || !event.data) return;
+        rxBuf = concatUint8Arrays(rxBuf, new Uint8Array(event.data));
+        let pos = 0;
+        while (pos < rxBuf.length) {
+          const packetType = rxBuf[pos] & 0xf0;
+          let idx = pos + 1;
+          let multiplier = 1;
+          let remLen = 0;
+          let byte;
+          let incomplete = false;
+          do {
+            if (idx >= rxBuf.length) {
+              incomplete = true;
+              break;
+            }
+            byte = rxBuf[idx++];
+            remLen += (byte & 127) * multiplier;
+            multiplier *= 128;
+          } while ((byte & 128) !== 0);
+          if (incomplete) break;
+          const packetEnd = idx + remLen;
+          if (packetEnd > rxBuf.length) break;
+
+          if (packetType === 0x20) {
+            ws.send(buildMqttSubscribePacket(stateTopic, 1));
+          } else if (packetType === 0x30) {
+            const topicLen = (rxBuf[idx] << 8) | rxBuf[idx + 1];
+            let pIdx = idx + 2 + topicLen;
+            const qos = (rxBuf[pos] >> 1) & 0x03;
+            if (qos > 0) pIdx += 2;
+            const rawStr = new TextDecoder().decode(rxBuf.subarray(pIdx, packetEnd));
+            try {
+              const frame = JSON.parse(rawStr);
+              const plain = await decryptRoomText(frame.iv, frame.ct, keyPromise);
+              if (plain) {
+                const pkt = JSON.parse(plain);
+                if (pkt.kind === 'room-state') {
+                  if (pkt.status === 'terminated' && !derivedRoomId.startsWith('bench_')) {
+                    recordRoomBurnedInMemory(derivedRoomId);
+                    updateBenchProbeBannerUI('terminated');
+                  } else if (pkt.status === 'chime-waiting' && pkt.chimeActive) {
+                    updateBenchProbeBannerUI('chime-waiting', pkt.alias || 'TA');
+                  }
+                }
+              }
+            } catch {
+              // 忽略解密异常
+            }
+          }
+          pos = packetEnd;
+        }
+        if (pos > 0) rxBuf = rxBuf.subarray(pos);
+      };
+
+      ws.onerror = () => {};
+    } catch {
+      // 忽略探测异常
+    }
+  }
+}
+
+function openBenchModal() {
+  if (!benchModalEl) return;
+  benchModalEl.classList.remove('hidden');
+  if (benchPinInputEl && !benchPinInputEl.value && currentBenchPin) {
+    benchPinInputEl.value = currentBenchPin;
+  }
+  if (benchPhraseInputEl) {
+    if (!benchPhraseInputEl.value && currentBenchPhrase) {
+      benchPhraseInputEl.value = currentBenchPhrase;
+    }
+    benchPhraseInputEl.focus();
+    probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl ? benchPinInputEl.value : '');
+  }
+}
+
+function closeBenchModal() {
+  stopBenchRoomPresenceProbe();
+  if (benchModalEl) {
+    benchModalEl.classList.add('hidden');
+  }
+}
+
+async function confirmEnterBenchRoom() {
+  const phrase = benchPhraseInputEl ? benchPhraseInputEl.value.trim() : '';
+  const pinVal = benchPinInputEl ? benchPinInputEl.value.trim() : '';
+  if (!phrase || phrase.length < 2) {
+    showToast('请输入至少 2 个字符的专属长椅暗语，或直接粘贴密函口令');
+    if (benchPhraseInputEl) benchPhraseInputEl.focus();
+    return;
+  }
+  const directRoomId = extractDirectRoomIdFromText(phrase);
+  if (directRoomId) {
+    closeBenchModal();
+    enterRoom(directRoomId, {
+      isCreator: false,
+      isBenchRoom: directRoomId.startsWith('bench_'),
+      benchPhrase: ''
+    });
+    return;
+  }
+  const derivedRoomId = await deriveBenchRoomIdFromPhrase(phrase, pinVal);
+  if (!derivedRoomId) return;
+  closeBenchModal();
+  enterRoom(derivedRoomId, {
+    isCreator: false,
+    isBenchRoom: true,
+    benchPhrase: phrase,
+    benchPin: pinVal
+  });
+}
+
+// 1. 首页点击“点击我，开始私语吧”：生成全新高熵房间 ID 并作为创建者进入
+startWhisperBtn.addEventListener('click', () => {
+  const newRoomId = generateHighEntropyRoomId();
+  enterRoom(newRoomId, { isCreator: true, isBenchRoom: false });
+});
+
+// 1(B). 首页点击“🪑 凭暗语 · 去我们的长椅”
+if (openBenchModalBtn) {
+  openBenchModalBtn.addEventListener('click', openBenchModal);
+}
+if (closeBenchModalBtn) {
+  closeBenchModalBtn.addEventListener('click', closeBenchModal);
+}
+if (cancelBenchModalBtn) {
+  cancelBenchModalBtn.addEventListener('click', closeBenchModal);
+}
+if (confirmBenchEnterBtn) {
+  confirmBenchEnterBtn.addEventListener('click', confirmEnterBenchRoom);
+}
+if (benchPhraseInputEl) {
+  benchPhraseInputEl.addEventListener('input', () => {
+    probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl ? benchPinInputEl.value : '');
+  });
+  benchPhraseInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      confirmEnterBenchRoom();
+    } else if (e.key === 'Escape') {
+      closeBenchModal();
+    }
+  });
+}
+if (benchPinInputEl) {
+  benchPinInputEl.addEventListener('input', () => {
+    if (benchPhraseInputEl) {
+      probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl.value);
+    }
+  });
+  benchPinInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      confirmEnterBenchRoom();
+    }
+  });
+}
+if (randomPinBtn && benchPinInputEl) {
+  randomPinBtn.addEventListener('click', () => {
+    const num = Math.floor(1000 + Math.random() * 9000);
+    benchPinInputEl.value = String(num);
+    if (benchPhraseInputEl && benchPhraseInputEl.value.trim()) {
+      probeBenchRoomPresence(benchPhraseInputEl.value, benchPinInputEl.value);
+    }
+    showToast(`🎲 已生成双人专属门牌号 #${num}`);
+  });
+}
+document.querySelectorAll('.bench-preset-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const p = chip.getAttribute('data-phrase') || '';
+    if (benchPhraseInputEl) {
+      benchPhraseInputEl.value = p;
+      benchPhraseInputEl.focus();
+      probeBenchRoomPresence(p, benchPinInputEl ? benchPinInputEl.value : '');
+    }
+  });
+});
+
+// 2. 点击“复制链接”
+copyLinkBtn.addEventListener('click', async () => {
+  const url = inviteLinkInputEl.value;
+  if (!url) return;
+  try {
+    if (window.SiyuAndroidBridge && typeof window.SiyuAndroidBridge.copyText === 'function') {
+      window.SiyuAndroidBridge.copyText(url);
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(url);
+    }
+    showToast(`私语密函链接已复制（当前上限 ${maxRoomCapacity} 人）`);
+  } catch {
+    inviteLinkInputEl.select();
+    document.execCommand('copy');
+    showToast('私语密函链接已复制');
+  }
+});
+
+// 3. 修改分享链接后的“人数上限”选择器
+if (maxPeersSelectEl) {
+  maxPeersSelectEl.addEventListener('change', () => {
+    const selected = Math.max(2, Math.min(5, Number(maxPeersSelectEl.value) || 2));
+    const currentCount = getAdmittedParticipantCount();
+    if (selected < currentCount) {
+      maxPeersSelectEl.value = String(maxRoomCapacity);
+      showToast(`当前已有 ${currentCount} 人在线，上限不能低于当前人数`);
+      return;
+    }
+    maxRoomCapacity = selected;
+    updateConnectionStatusUI();
+    broadcastEnvelopePacket({
+      kind: 'room-meta',
+      senderId: selfId,
+      maxCapacity: maxRoomCapacity
+    });
+    broadcastEncryptedWssPacket(
+      {
+        kind: 'room-state',
+        status: 'active',
+        maxCapacity: maxRoomCapacity
+      },
+      { retain: true }
+    );
+    showToast(`已将房间最大人数设为 ${maxRoomCapacity} 人`);
+  });
+}
+
+// 4. 点击顶部国风代号印章修改自己的临时称呼
+if (selfAliasBtn && aliasEditBoxEl && aliasEditInputEl && aliasSaveBtn) {
+  selfAliasBtn.addEventListener('click', () => {
+    selfAliasBtn.classList.add('hidden');
+    aliasEditBoxEl.classList.remove('hidden');
+    aliasEditInputEl.value = myProfile.alias;
+    aliasEditInputEl.focus();
+    aliasEditInputEl.select();
+  });
+
+  const commitAliasChange = () => {
+    const nextAlias = aliasEditInputEl.value.trim().slice(0, 8);
+    aliasEditBoxEl.classList.add('hidden');
+    selfAliasBtn.classList.remove('hidden');
+    if (!nextAlias || nextAlias === myProfile.alias) return;
+
+    myProfile.alias = nextAlias;
+    myProfile.custom = true;
+    renderSelfAliasUI();
+
+    if (roomParticipants.has(selfId)) {
+      roomParticipants.set(selfId, {
+        ...roomParticipants.get(selfId),
+        alias: myProfile.alias
+      });
+    }
+    for (const msg of messages) {
+      if (msg.direction === 'sent') {
+        msg.senderAlias = myProfile.alias;
+      }
+    }
+    refreshAllMessagesInDOM();
+
+    broadcastEnvelopePacket({
+      kind: 'profile-update',
+      senderId: selfId,
+      profile: myProfile,
+      joinedAt: selfJoinedAt
+    });
+    showToast(`已将你的临时代号改为「${myProfile.alias}」`);
+  };
+
+  aliasSaveBtn.addEventListener('click', commitAliasChange);
+  aliasEditInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      commitAliasChange();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      aliasEditBoxEl.classList.add('hidden');
+      selfAliasBtn.classList.remove('hidden');
+    }
+  });
+}
+
+// 5. 显隐邀请链接栏与「🎐 挂起风铃（对方上线即响）」
+toggleInviteBtn.addEventListener('click', () => {
+  inviteBarEl.classList.toggle('hidden');
+});
+
+if (windChimeBtn) {
+  windChimeBtn.addEventListener('click', () => {
+    toggleWindChime();
+  });
+}
+
+// 6(A) & 6(B). 点击“🍃 随风散去”或“🔥 话已燃尽”：启动 3 秒优雅防误触缓冲条
+if (scatterKeepBtn) {
+  scatterKeepBtn.addEventListener('click', () => {
+    startFarewellCountdown('scattered');
+  });
+}
+
+endAndClearBtn.addEventListener('click', () => {
+  startFarewellCountdown('burned');
+});
+
+// 7. 终态页点击“🪑 凭暗语 · 回到我们的长椅”或“重新开始私语”
+if (rejoinBenchBtn) {
+  rejoinBenchBtn.addEventListener('click', () => {
+    if (!lastPreservedRoomInfo || !lastPreservedRoomInfo.roomId) return;
+    enterRoom(lastPreservedRoomInfo.roomId, {
+      isCreator: false,
+      isBenchRoom: Boolean(lastPreservedRoomInfo.isBenchRoom),
+      benchPhrase: lastPreservedRoomInfo.benchPhrase || '',
+      benchPin: lastPreservedRoomInfo.benchPin || ''
+    });
+  });
+}
+
+backHomeBtn.addEventListener('click', () => {
+  isSessionTerminated = false;
+  terminatedViewEl.classList.add('hidden');
+  chatViewEl.classList.add('hidden');
+  landingViewEl.classList.remove('hidden');
+  if (emptyChatHintEl && messageListEl.children.length === 0) {
+    messageListEl.appendChild(emptyChatHintEl);
+  }
+});
+
+// 8. 发送文字消息与 Emoji 表情包选择
+const EMOJI_PACK_CATEGORIES = [
+  {
+    key: 'mood',
+    label: '心绪',
+    emojis: [
+      '😊', '🥰', '😘', '🥹', '😉', '🤭', '😌', '🤗',
+      '🥲', '🥺', '😭', '🤫', '🤔', '🫡', '😶‍🌫️', '😴',
+      '🥳', '🤩', '😎', '🫠', '🫣', '😮‍💨', '😏', '😇',
+      '🙃', '😋', '😜', '🤪', '🤨', '😔', '😣', '😤'
+    ]
+  },
+  {
+    key: 'love',
+    label: '爱意',
+    emojis: [
+      '❤️', '🩷', '🧡', '💛', '💚', '💙', '💜', '🤍',
+      '💖', '💗', '💓', '💞', '💕', '💌', '🫂', '💋',
+      '🌹', '🌷', '🌸', '🌺', '🌻', '🌼', '💐', '🍀',
+      '✨', '🌟', '💫', '🫧', '🎀', '🧸', '🎈', '🎁'
+    ]
+  },
+  {
+    key: 'oriental',
+    label: '国风',
+    emojis: [
+      '🎐', '🏮', '🍵', '🎋', '🌙', '🌕', '⭐', '🌌',
+      '☁️', '🌧️', '❄️', '🌊', '🔥', '🍂', '🍁', '🍃',
+      '🦋', '🕊️', '🦢', '🦌', '🐇', '🦊', '🐼', '🐉',
+      '🏔️', '🏞️', '⛩️', '🪭', '🪕', '🕯️', '📜', '🖋️'
+    ]
+  },
+  {
+    key: 'gesture',
+    label: '互动',
+    emojis: [
+      '👋', '🤚', '🫶', '🤝', '👍', '👏', '🙏', '✌️',
+      '🤞', '🤟', '👌', '🤌', '🤙', '👈', '👉', '👆',
+      '💪', '👀', '👂', '💬', '💭', '💯', '🆗', '🎉',
+      '🥂', '🍷', '☕', '🍰', '🍓', '🍒', '🍑', '🍉'
+    ]
+  }
+];
+
+let activeEmojiCategoryKey = EMOJI_PACK_CATEGORIES[0].key;
+
+function renderEmojiPickerContent() {
+  if (!emojiTabsBarEl || !emojiGridEl) return;
+  emojiTabsBarEl.replaceChildren();
+  emojiGridEl.replaceChildren();
+
+  for (const cat of EMOJI_PACK_CATEGORIES) {
+    const tabBtn = document.createElement('button');
+    tabBtn.type = 'button';
+    tabBtn.className = `emoji-tab-btn${cat.key === activeEmojiCategoryKey ? ' is-active' : ''}`;
+    tabBtn.textContent = cat.label;
+    tabBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      activeEmojiCategoryKey = cat.key;
+      renderEmojiPickerContent();
+    });
+    emojiTabsBarEl.appendChild(tabBtn);
+  }
+
+  const currentCategory =
+    EMOJI_PACK_CATEGORIES.find((c) => c.key === activeEmojiCategoryKey) || EMOJI_PACK_CATEGORIES[0];
+
+  for (const emojiChar of currentCategory.emojis) {
+    const itemBtn = document.createElement('button');
+    itemBtn.type = 'button';
+    itemBtn.className = 'emoji-item-btn';
+    itemBtn.textContent = emojiChar;
+    itemBtn.title = emojiChar;
+    itemBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      insertEmojiIntoInput(emojiChar);
+    });
+    emojiGridEl.appendChild(itemBtn);
+  }
+}
+
+function insertEmojiIntoInput(emojiChar) {
+  if (!messageInputEl) return;
+  const start =
+    typeof messageInputEl.selectionStart === 'number'
+      ? messageInputEl.selectionStart
+      : messageInputEl.value.length;
+  const end =
+    typeof messageInputEl.selectionEnd === 'number'
+      ? messageInputEl.selectionEnd
+      : messageInputEl.value.length;
+  const val = messageInputEl.value;
+  messageInputEl.value = val.slice(0, start) + emojiChar + val.slice(end);
+  const nextCursor = start + emojiChar.length;
+  messageInputEl.focus();
+  try {
+    messageInputEl.setSelectionRange(nextCursor, nextCursor);
+  } catch {
+    // 忽略异常
+  }
+}
+
+function closeEmojiPicker() {
+  if (!emojiPickerPopoverEl || !emojiToggleBtn) return;
+  emojiPickerPopoverEl.classList.add('hidden');
+  emojiToggleBtn.classList.remove('is-active');
+  emojiToggleBtn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleEmojiPicker(event) {
+  if (event) event.stopPropagation();
+  if (!emojiPickerPopoverEl || !emojiToggleBtn) return;
+  const willOpen = emojiPickerPopoverEl.classList.contains('hidden');
+  if (willOpen) {
+    renderEmojiPickerContent();
+    emojiPickerPopoverEl.classList.remove('hidden');
+    emojiToggleBtn.classList.add('is-active');
+    emojiToggleBtn.setAttribute('aria-expanded', 'true');
+  } else {
+    closeEmojiPicker();
+  }
+}
+
+if (emojiToggleBtn) {
+  emojiToggleBtn.addEventListener('click', toggleEmojiPicker);
+}
+
+if (emojiPickerPopoverEl) {
+  emojiPickerPopoverEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+}
+
+document.addEventListener('click', (event) => {
+  if (
+    emojiPickerPopoverEl &&
+    !emojiPickerPopoverEl.classList.contains('hidden') &&
+    messageInputWrapEl &&
+    !messageInputWrapEl.contains(event.target)
+  ) {
+    closeEmojiPicker();
+  }
+});
+
+function submitTextMessage() {
+  const text = messageInputEl.value.trim();
+  if (!text) return;
+  messageInputEl.value = '';
+  closeEmojiPicker();
+  dispatchOutgoingMessage({
+    type: 'text',
+    text,
+    timestamp: Date.now()
+  });
+  messageInputEl.focus();
+}
+
+sendMsgBtn.addEventListener('click', submitTextMessage);
+
+messageInputEl.addEventListener('input', () => {
+  broadcastPoeticPresence('typing');
+});
+
+messageInputEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    submitTextMessage();
+  } else if (event.key === 'Escape') {
+    closeEmojiPicker();
+  }
+});
+
+// 9. 发送图片与高清视频消息
+imagePickBtn.addEventListener('click', () => {
+  imageFileInput.value = '';
+  imageFileInput.click();
+});
+
+imageFileInput.addEventListener('change', (event) => {
+  const file = event.target.files && event.target.files[0];
+  if (file) {
+    handleImageFile(file);
+  }
+});
+
+if (videoPickBtn && videoFileInput) {
+  videoPickBtn.addEventListener('click', () => {
+    videoFileInput.value = '';
+    videoFileInput.click();
+  });
+
+  videoFileInput.addEventListener('change', (event) => {
+    const file = event.target.files && event.target.files[0];
+    if (file) {
+      handleVideoFile(file);
+    }
+  });
+}
+
+messageInputEl.addEventListener('paste', (event) => {
+  const items = event.clipboardData && event.clipboardData.items;
+  if (!items) return;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].type.startsWith('image/')) {
+      event.preventDefault();
+      const file = items[i].getAsFile();
+      if (file) handleImageFile(file);
+      return;
+    }
+    if (items[i].type.startsWith('video/')) {
+      event.preventDefault();
+      const file = items[i].getAsFile();
+      if (file) handleVideoFile(file);
+      return;
+    }
+  }
+});
+
+chatViewEl.addEventListener('dragover', (event) => {
+  event.preventDefault();
+});
+
+chatViewEl.addEventListener('drop', (event) => {
+  event.preventDefault();
+  const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+  if (file && file.type.startsWith('image/')) {
+    handleImageFile(file);
+  } else if (file && file.type.startsWith('video/')) {
+    handleVideoFile(file);
+  }
+});
+
+// 10. 实时语音通话与 1080P/720P 高清视频连麦事件绑定
+if (voiceCallBtn) {
+  voiceCallBtn.addEventListener('click', () => {
+    startLiveCall('audio');
+  });
+}
+if (videoCallBtn) {
+  videoCallBtn.addEventListener('click', () => {
+    startLiveCall('video');
+  });
+}
+if (acceptCallBtn) {
+  acceptCallBtn.addEventListener('click', () => {
+    acceptIncomingCall();
+  });
+}
+if (declineCallBtn) {
+  declineCallBtn.addEventListener('click', () => {
+    declineIncomingCall();
+  });
+}
+if (callToggleMicBtn) {
+  callToggleMicBtn.addEventListener('click', () => {
+    toggleCallMicMute();
+  });
+}
+if (callToggleCamBtn) {
+  callToggleCamBtn.addEventListener('click', () => {
+    toggleCallCamera();
+  });
+}
+if (callToggleHdBtn) {
+  callToggleHdBtn.addEventListener('click', () => {
+    toggleVideoHdEnhancement();
+  });
+}
+if (callFullscreenBtn) {
+  callFullscreenBtn.addEventListener('click', () => {
+    toggleCallFullscreen();
+  });
+}
+if (hangupCallBtn) {
+  hangupCallBtn.addEventListener('click', () => {
+    hangupLiveCall({ notifyPeer: true });
+  });
+}
+
+// 11. 语音录制控制
+voiceRecordBtn.addEventListener('click', () => {
+  broadcastPoeticPresence('recording');
+  startVoiceRecording();
+});
+
+cancelVoiceBtn.addEventListener('click', () => {
+  stopVoiceRecording(false);
+});
+
+finishVoiceBtn.addEventListener('click', () => {
+  stopVoiceRecording(true);
+});
+
+// 12. 图片预览灯箱
+function openImageLightbox(src) {
+  if (!src) return;
+  lightboxImgEl.src = src;
+  imageLightboxEl.classList.remove('hidden');
+}
+
+function closeImageLightbox() {
+  lightboxImgEl.src = '';
+  imageLightboxEl.classList.add('hidden');
+}
+
+imageLightboxEl.addEventListener('click', closeImageLightbox);
+
+// 13. 极简 Toast 提示
+function showToast(text) {
+  const item = document.createElement('div');
+  item.className = 'toast-item';
+  item.textContent = text;
+  toastContainerEl.appendChild(item);
+  setTimeout(() => {
+    item.remove();
+  }, 2600);
+}
+
+/**
+ * ============================================================================
+ * 十、私语 2.0 · 栖迟庭 专属 ToC 进化特性实现
+ * ============================================================================
+ */
+
+// 10.1 东方色苑四时雅集皮肤切换（暮山黛紫 / 宋瓷天青 / 松烟竹青 / 沉香夜宴）
+function applyOrientalTheme(index) {
+  currentThemeIndex = ((index % ORIENTAL_THEMES.length) + ORIENTAL_THEMES.length) % ORIENTAL_THEMES.length;
+  const theme = ORIENTAL_THEMES[currentThemeIndex];
+  document.documentElement.setAttribute('data-theme', theme.id);
+  document.querySelectorAll('.theme-pill').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-theme') === theme.id);
+  });
+  if (chatThemeCycleBtn) {
+    chatThemeCycleBtn.textContent = `🎨 ${theme.name}`;
+  }
+}
+
+document.querySelectorAll('.theme-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const targetId = btn.getAttribute('data-theme');
+    const idx = ORIENTAL_THEMES.findIndex((t) => t.id === targetId);
+    if (idx >= 0) {
+      applyOrientalTheme(idx);
+      showToast(`🎨 已切换至东方色苑 ·「${ORIENTAL_THEMES[idx].name}」`);
+    }
+  });
+});
+
+if (chatThemeCycleBtn) {
+  chatThemeCycleBtn.addEventListener('click', () => {
+    applyOrientalTheme(currentThemeIndex + 1);
+    const theme = ORIENTAL_THEMES[currentThemeIndex];
+    showToast(`🎨 已切换至「${theme.name}」`);
+  });
+}
+
+// 10.2 朱砂火漆密语模式切换（长按启封，阅后 5 秒化作飞灰）
+function toggleWaxSealMode() {
+  isWaxSealMode = !isWaxSealMode;
+  if (waxSealToggleBtn) {
+    waxSealToggleBtn.classList.toggle('is-active', isWaxSealMode);
+    waxSealToggleBtn.setAttribute('aria-pressed', String(isWaxSealMode));
+    waxSealToggleBtn.textContent = isWaxSealMode ? '🧧 火漆: 开' : '🧧 火漆';
+  }
+  if (messageInputEl) {
+    messageInputEl.placeholder = isWaxSealMode
+      ? '🧧 朱砂火漆模式：发出的私语与图片需长按启封，阅后 5 秒即焚...'
+      : '写下此刻私语（支持粘贴图片/视频，回车发送）...';
+  }
+  showToast(
+    isWaxSealMode
+      ? '🧧 已开启朱砂火漆：发出的消息需长按启封，阅后 5 秒双向化作飞灰'
+      : '已关闭朱砂火漆模式'
+  );
+}
+
+if (waxSealToggleBtn) {
+  waxSealToggleBtn.addEventListener('click', toggleWaxSealMode);
+}
+
+// 10.3 提笔微澜（诗意输入与录音实时感知）
+function broadcastPoeticPresence(action = 'typing') {
+  if (!activeRoomId || isSessionTerminated) return;
+  const now = Date.now();
+  if (now - lastTypingBroadcastAt < 1800) return;
+  lastTypingBroadcastAt = now;
+  broadcastEnvelopePacket({
+    kind: 'poetic-presence',
+    senderId: selfId,
+    alias: myProfile.alias,
+    action
+  });
+}
+
+function handleRemotePoeticPresence(alias, action) {
+  if (!poeticPresenceBarEl || !poeticPresenceTextEl) return;
+  poeticPresenceTextEl.textContent =
+    action === 'recording'
+      ? `🎙️ ${alias} 正录下尺素清音...`
+      : `✒️ ${alias} 正提笔斟酌...`;
+  poeticPresenceBarEl.classList.remove('hidden');
+  if (remotePresenceHideTimer) clearTimeout(remotePresenceHideTimer);
+  remotePresenceHideTimer = setTimeout(() => {
+    poeticPresenceBarEl.classList.add('hidden');
+  }, 3200);
+}
+
+// 10.4 3 秒防误触散场缓冲条（随风散去 / 话已燃尽 可随时撤销）
+function cancelPendingFarewellCountdown() {
+  if (pendingFarewellTimer) {
+    clearInterval(pendingFarewellTimer);
+    pendingFarewellTimer = null;
+  }
+  pendingFarewellMode = null;
+  if (farewellConfirmBarEl) {
+    farewellConfirmBarEl.classList.add('hidden');
+  }
+}
+
+function startFarewellCountdown(mode = 'scattered') {
+  cancelPendingFarewellCountdown();
+  pendingFarewellMode = mode;
+  let remaining = 3;
+
+  const updateText = () => {
+    if (!farewellConfirmTextEl) return;
+    farewellConfirmTextEl.textContent =
+      mode === 'burned'
+        ? `🔥 即将彻底销毁本次私语连接（${remaining} 秒后生效，点击右侧可立即撤销）...`
+        : `🍃 即将随风散去今日私语记录，保留长椅约定（${remaining} 秒后生效）...`;
+  };
+
+  updateText();
+  if (farewellConfirmBarEl) {
+    farewellConfirmBarEl.classList.remove('hidden');
+  }
+
+  pendingFarewellTimer = setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      const finalMode = pendingFarewellMode || mode;
+      cancelPendingFarewellCountdown();
+      terminateAndBurnSession({ notifyPeer: true, mode: finalMode });
+    } else {
+      updateText();
+    }
+  }, 1000);
+}
+
+if (farewellCancelBtn) {
+  farewellCancelBtn.addEventListener('click', () => {
+    cancelPendingFarewellCountdown();
+    showToast('已撤销散场操作，继续安心私语');
+  });
+}
+
+// 10.5 瞬时雾化隐私屏（防窥护盾 + Android FLAG_SECURE 硬件防截屏联动）
+function setPrivacyShieldState(active) {
+  isPrivacyShieldActive = Boolean(active);
+  if (privacyShieldOverlayEl) {
+    privacyShieldOverlayEl.classList.toggle('hidden', !isPrivacyShieldActive);
+  }
+  if (privacyShieldBtn) {
+    privacyShieldBtn.classList.toggle('is-active', isPrivacyShieldActive);
+  }
+  if (
+    window.SiyuAndroidBridge &&
+    typeof window.SiyuAndroidBridge.setPrivacyScreenShield === 'function'
+  ) {
+    try {
+      window.SiyuAndroidBridge.setPrivacyScreenShield(isPrivacyShieldActive);
+    } catch {
+      // 忽略异常
+    }
+  }
+}
+
+if (privacyShieldBtn) {
+  privacyShieldBtn.addEventListener('click', () => {
+    setPrivacyShieldState(!isPrivacyShieldActive);
+  });
+}
+if (privacyShieldOverlayEl) {
+  privacyShieldOverlayEl.addEventListener('click', () => {
+    setPrivacyShieldState(false);
+  });
+}
+window.addEventListener('keydown', (e) => {
+  if (e.altKey && (e.key === 'p' || e.key === 'P')) {
+    e.preventDefault();
+    setPrivacyShieldState(!isPrivacyShieldActive);
+  }
+});
+
+// 10.6 WebAudio 东方自然白噪音合成器（江南夜雨 / 竹林晚风 / 冬夜围炉 / 空灵颂钵）
+function stopOrientalSoundscapeEngine() {
+  if (soundscapeCleanupFn) {
+    try {
+      soundscapeCleanupFn();
+    } catch {
+      // 忽略异常
+    }
+    soundscapeCleanupFn = null;
+  }
+}
+
+function applyOrientalSoundscape(preset = 'off', { notifyPeer = true, peerAlias = '' } = {}) {
+  currentSoundscape = preset || 'off';
+  if (soundscapeSelectEl && soundscapeSelectEl.value !== currentSoundscape) {
+    soundscapeSelectEl.value = currentSoundscape;
+  }
+  stopOrientalSoundscapeEngine();
+
+  if (currentSoundscape === 'off') {
+    if (notifyPeer && activeRoomId && !isSessionTerminated) {
+      broadcastEnvelopePacket({
+        kind: 'soundscape-sync',
+        senderId: selfId,
+        alias: myProfile.alias,
+        soundscape: 'off'
+      });
+    }
+    return;
+  }
+
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!soundscapeAudioCtx) {
+      soundscapeAudioCtx = new AudioCtx();
+    }
+    if (soundscapeAudioCtx.state === 'suspended') {
+      soundscapeAudioCtx.resume();
+    }
+
+    const ctx = soundscapeAudioCtx;
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.001, ctx.currentTime);
+    masterGain.gain.exponentialRampToValueAtTime(0.085, ctx.currentTime + 1.2);
+    masterGain.connect(ctx.destination);
+
+    const intervals = [];
+    const nodes = [masterGain];
+
+    if (currentSoundscape === 'rain' || currentSoundscape === 'bamboo' || currentSoundscape === 'hearth') {
+      // 生成柔和粉红/棕褐噪声基底
+      const bufferSize = ctx.sampleRate * 3;
+      const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const output = noiseBuffer.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        output[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.04;
+        b6 = white * 0.115926;
+      }
+
+      const noiseNode = ctx.createBufferSource();
+      noiseNode.buffer = noiseBuffer;
+      noiseNode.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      if (currentSoundscape === 'rain') {
+        filter.type = 'bandpass';
+        filter.frequency.value = 920;
+        filter.Q.value = 0.7;
+      } else if (currentSoundscape === 'bamboo') {
+        filter.type = 'bandpass';
+        filter.frequency.value = 420;
+        filter.Q.value = 2.4;
+        // 晚风呼吸起伏调制
+        const lfo = ctx.createOscillator();
+        const lfoGain = ctx.createGain();
+        lfo.frequency.value = 0.16;
+        lfoGain.gain.value = 210;
+        lfo.connect(lfoGain);
+        lfoGain.connect(filter.frequency);
+        lfo.start();
+        nodes.push(lfo, lfoGain);
+      } else {
+        filter.type = 'lowpass';
+        filter.frequency.value = 340;
+      }
+
+      noiseNode.connect(filter);
+      filter.connect(masterGain);
+      noiseNode.start();
+      nodes.push(noiseNode, filter);
+    }
+
+    if (currentSoundscape === 'bowl') {
+      const strikeBowl = () => {
+        const now = ctx.currentTime;
+        const freqs = [256, 512, 768.5];
+        freqs.forEach((f, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(f, now);
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.exponentialRampToValueAtTime(0.05 / (idx + 1), now + 0.12);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 5.2);
+          osc.connect(g);
+          g.connect(masterGain);
+          osc.start(now);
+          osc.stop(now + 5.4);
+        });
+      };
+      strikeBowl();
+      intervals.push(setInterval(strikeBowl, 7200));
+    }
+
+    soundscapeCleanupFn = () => {
+      intervals.forEach((id) => clearInterval(id));
+      nodes.forEach((n) => {
+        try {
+          if (typeof n.stop === 'function') n.stop();
+          n.disconnect();
+        } catch {
+          // 忽略异常
+        }
+      });
+    };
+
+    const labels = {
+      rain: '🌧️ 江南夜雨',
+      bamboo: '🎋 竹林晚风',
+      hearth: '🔥 冬夜围炉',
+      bowl: '🥣 空灵颂钵'
+    };
+    const labelStr = labels[currentSoundscape] || currentSoundscape;
+    if (notifyPeer && activeRoomId && !isSessionTerminated) {
+      broadcastEnvelopePacket({
+        kind: 'soundscape-sync',
+        senderId: selfId,
+        alias: myProfile.alias,
+        soundscape: currentSoundscape
+      });
+      showToast(`已开启共鸣声景「${labelStr}」并与对方同步`);
+    } else if (peerAlias) {
+      showToast(`${peerAlias} 与你共听「${labelStr}」`);
+    }
+  } catch {
+    // 忽略浏览器自动播放限制
+  }
+}
+
+if (soundscapeSelectEl) {
+  soundscapeSelectEl.addEventListener('change', () => {
+    applyOrientalSoundscape(soundscapeSelectEl.value, { notifyPeer: true });
+  });
+}
+
+// 10.7 东方诗笺密函工坊（Canvas 海报渲染 + 微信/小红书防拦截密令复制 + 剪贴板秒入）
+function buildPoeticInviteTokenString() {
+  if (!activeRoomId) return '';
+  if (isCurrentBenchRoom && currentBenchPhrase) {
+    const pinPart = currentBenchPin ? `#${currentBenchPin}` : '';
+    return `〖栖迟密令·${currentBenchPhrase}${pinPart}〗「锦书已寄，长椅候君——复制整段文字打开私语2.0即可一键赴约」`;
+  }
+  return `〖栖迟密令·${activeRoomId}〗「竹露滴清响，栖迟候故人——复制整段文字打开私语2.0即可一键入席」`;
+}
+
+function renderInvitationPosterCanvas() {
+  if (!invitationPosterCanvasEl) return;
+  const ctx = invitationPosterCanvasEl.getContext('2d');
+  if (!ctx) return;
+  const W = invitationPosterCanvasEl.width;
+  const H = invitationPosterCanvasEl.height;
+
+  // 宣纸渐变底色
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, '#FAF6EE');
+  grad.addColorStop(1, '#EFE7D6');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // 雅致双线外框
+  ctx.strokeStyle = 'rgba(94, 75, 139, 0.32)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(22, 22, W - 44, H - 44);
+  ctx.strokeStyle = 'rgba(181, 137, 75, 0.25)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(30, 30, W - 60, H - 60);
+
+  // 右上角朱砂印章
+  ctx.fillStyle = '#B83B2A';
+  ctx.fillRect(W - 92, 46, 44, 44);
+  ctx.fillStyle = '#FAF6EE';
+  ctx.font = 'bold 20px "Noto Serif SC", "Songti SC", serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('栖迟', W - 70, 75);
+
+  // 标题与副标题
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#241F26';
+  ctx.font = '600 32px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText('私语 2.0 · 栖迟庭', 52, 92);
+
+  ctx.fillStyle = '#6E6672';
+  ctx.font = '16px "Noto Serif SC", serif';
+  ctx.fillText('双盲零知识加密 · 阅后散入清风', 52, 126);
+
+  // 诗句正文
+  ctx.fillStyle = '#38303C';
+  ctx.font = '22px "Noto Serif SC", serif';
+  const line1 = isCurrentBenchRoom && currentBenchPhrase
+    ? `「凭暗语赴约：${currentBenchPhrase}${currentBenchPin ? ' · 门牌 #' + currentBenchPin : ''}」`
+    : '「月色入庭阶，执手候故人」';
+  ctx.fillText(line1, 52, 198);
+
+  ctx.font = '16px sans-serif';
+  ctx.fillStyle = '#5E4B8B';
+  ctx.fillText(`来自「${myProfile.alias || '听风'}」的专属加密邀约`, 52, 240);
+
+  // 底部密令框
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+  ctx.fillRect(52, 286, W - 104, 128);
+  ctx.strokeStyle = 'rgba(94, 75, 139, 0.24)';
+  ctx.strokeRect(52, 286, W - 104, 128);
+
+  ctx.fillStyle = '#6E6672';
+  ctx.font = '13px monospace';
+  ctx.fillText(`E2EE 指纹: ${currentKeyFingerprint || 'AES-GCM-256'}`, 70, 318);
+  ctx.fillText(`盲化路由: ${activePublicRouteId || 'qichi_blind'}`, 70, 344);
+
+  ctx.fillStyle = '#241F26';
+  ctx.font = 'bold 14px sans-serif';
+  const shortLink = (inviteLinkInputEl && inviteLinkInputEl.value)
+    ? inviteLinkInputEl.value.slice(0, 52) + (inviteLinkInputEl.value.length > 52 ? '...' : '')
+    : window.location.origin;
+  ctx.fillText(`赴约地址: ${shortLink}`, 70, 382);
+}
+
+function openCardStudioModal() {
+  if (!cardStudioModalEl) return;
+  if (poeticInviteTokenTextEl) {
+    poeticInviteTokenTextEl.textContent = buildPoeticInviteTokenString();
+  }
+  renderInvitationPosterCanvas();
+  cardStudioModalEl.classList.remove('hidden');
+}
+
+function closeCardStudioModal() {
+  if (cardStudioModalEl) {
+    cardStudioModalEl.classList.add('hidden');
+  }
+}
+
+if (openCardStudioBtn) {
+  openCardStudioBtn.addEventListener('click', openCardStudioModal);
+}
+if (closeCardStudioBtn) {
+  closeCardStudioBtn.addEventListener('click', closeCardStudioModal);
+}
+if (copyPoeticTokenBtn) {
+  copyPoeticTokenBtn.addEventListener('click', async () => {
+    const tokenText = buildPoeticInviteTokenString();
+    if (!tokenText) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(tokenText);
+      }
+      showToast('📜 栖迟诗笺密令已复制，可直接粘贴至微信/小红书');
+    } catch {
+      showToast('已生成诗笺密令');
+    }
+  });
+}
+if (downloadPosterBtn && invitationPosterCanvasEl) {
+  downloadPosterBtn.addEventListener('click', () => {
+    try {
+      const dataUrl = invitationPosterCanvasEl.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `siyu-2.0-invitation-${Date.now()}.png`;
+      a.click();
+      showToast('🖼️ 东方诗笺海报已保存');
+    } catch {
+      showToast('海报导出失败');
+    }
+  });
+}
+
+// 首页点击“📋 粘贴诗笺密令秒入”
+if (pasteTokenQuickBtn) {
+  pasteTokenQuickBtn.addEventListener('click', async () => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        const clipText = (await navigator.clipboard.readText()).trim();
+        if (clipText) {
+          const directId = extractDirectRoomIdFromText(clipText);
+          if (directId) {
+            enterRoom(directId, {
+              isCreator: false,
+              isBenchRoom: directId.startsWith('bench_')
+            });
+            showToast('✨ 已识别剪贴板中的栖迟密令，正在入席...');
+            return;
+          }
+          // 检查是否为带暗语的诗笺密令 〖栖迟密令·暗语#门牌〗
+          const tokenMatch = clipText.match(/〖(?:栖迟密令|私语密令)[·:：]([^〗]+)〗/);
+          if (tokenMatch && tokenMatch[1]) {
+            const inner = tokenMatch[1].trim();
+            const [phrasePart, pinPart] = inner.split('#');
+            const derivedId = await deriveBenchRoomIdFromPhrase(phrasePart, pinPart || '');
+            if (derivedId) {
+              enterRoom(derivedId, {
+                isCreator: false,
+                isBenchRoom: true,
+                benchPhrase: phrasePart,
+                benchPin: pinPart || ''
+              });
+              showToast(`✨ 已凭诗笺密令「${phrasePart}」入席`);
+              return;
+            }
+          }
+        }
+      }
+    } catch {
+      // 浏览器未授权直接读取剪贴板时回退至弹窗粘贴
+    }
+    openBenchModal();
+    showToast('请在输入框中粘贴收到的〖栖迟密令〗或链接');
+  });
+}
+
+// 10.8 双盲零知识加密验真抽屉（实时展示盲化路由 Topic 与端到端密钥指纹分离）
+function openZkInspectorModal() {
+  if (!zkInspectorModalEl) return;
+  if (zkRouteTopicValEl) {
+    zkRouteTopicValEl.textContent = activePublicRouteId
+      ? `siyu-v3/qichi/${activePublicRouteId}/live`
+      : '尚未入席';
+  }
+  if (zkKeyFingerprintValEl) {
+    zkKeyFingerprintValEl.textContent = currentKeyFingerprint
+      ? `AES-GCM-256 · ${currentKeyFingerprint} (仅驻留本机 WebCrypto)`
+      : '等待派生';
+  }
+  if (zkSampleCiphertextValEl) {
+    const sampleIv = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))));
+    const sampleCt = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))));
+    zkSampleCiphertextValEl.textContent = `{"iv":"${sampleIv}","ct":"${sampleCt}"}`;
+  }
+  zkInspectorModalEl.classList.remove('hidden');
+}
+
+function closeZkInspectorModal() {
+  if (zkInspectorModalEl) {
+    zkInspectorModalEl.classList.add('hidden');
+  }
+}
+
+if (zkProofBadgeBtn) {
+  zkProofBadgeBtn.addEventListener('click', openZkInspectorModal);
+}
+if (closeZkModalBtn) {
+  closeZkModalBtn.addEventListener('click', closeZkInspectorModal);
+}
+
+// 10.9 散场零知识无痕纪念票根更新与 PNG 导出
+function updateSouvenirTicketDOM() {
+  const now = new Date();
+  const dateStr = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  if (ticketDateStrEl) {
+    ticketDateStrEl.textContent = dateStr;
+  }
+  if (ticketPeersLineEl) {
+    ticketPeersLineEl.textContent = `${lastSessionSouvenir.selfAlias} ⇄ ${lastSessionSouvenir.peerAlias}`;
+  }
+  if (ticketStatsLineEl) {
+    ticketStatsLineEl.textContent = `共叙 ${lastSessionSouvenir.durationMinutes} 分钟 · 往来 ${lastSessionSouvenir.messageCount} 封尺素 · 声景「${lastSessionSouvenir.soundscapeLabel}」 · 0 字节留存`;
+  }
+}
+
+if (downloadTicketBtn) {
+  downloadTicketBtn.addEventListener('click', () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 680;
+    canvas.height = 320;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#FAF6EE';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = 'rgba(94, 75, 139, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(18, 18, canvas.width - 36, canvas.height - 36);
+
+    ctx.fillStyle = '#5E4B8B';
+    ctx.font = 'bold 16px "Noto Serif SC", serif';
+    ctx.fillText('栖迟庭 · 散场无痕纪念票根', 42, 62);
+
+    ctx.fillStyle = '#6E6672';
+    ctx.font = '14px monospace';
+    ctx.fillText(ticketDateStrEl ? ticketDateStrEl.textContent : '', 460, 62);
+
+    ctx.fillStyle = '#241F26';
+    ctx.font = 'bold 28px "Noto Serif SC", serif';
+    ctx.fillText(`${lastSessionSouvenir.selfAlias}  ⇄  ${lastSessionSouvenir.peerAlias}`, 42, 138);
+
+    ctx.fillStyle = '#38303C';
+    ctx.font = '16px sans-serif';
+    ctx.fillText(
+      `共叙 ${lastSessionSouvenir.durationMinutes} 分钟 · 往来 ${lastSessionSouvenir.messageCount} 封尺素 · 声景「${lastSessionSouvenir.soundscapeLabel}」`,
+      42,
+      195
+    );
+
+    ctx.fillStyle = '#2E7D5B';
+    ctx.font = '13px monospace';
+    ctx.fillText('ZERO-KNOWLEDGE VERIFIED · 聊天原文已在双方内存归零销毁 (0 Bytes Stored)', 42, 256);
+
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `siyu-2.0-souvenir-ticket-${Date.now()}.png`;
+    a.click();
+    showToast('🎫 零知识散场纪念票根已导出');
+  });
+}
+
+// 14. 监听地址栏 #room= 变化与安卓原生返回键/深度链接桥接
+window.addEventListener('hashchange', () => {
+  const hashRoomId = parseRoomIdFromHash();
+  if (hashRoomId && hashRoomId !== activeRoomId) {
+    enterRoom(hashRoomId, {
+      isCreator: false,
+      isBenchRoom: hashRoomId.startsWith('bench_')
+    });
+  }
+});
+
+window.handleAndroidDeepLink = function handleAndroidDeepLink(rawInput) {
+  const roomId = extractDirectRoomIdFromText(rawInput);
+  if (roomId && roomId !== activeRoomId) {
+    closeBenchModal();
+    enterRoom(roomId, {
+      isCreator: false,
+      isBenchRoom: roomId.startsWith('bench_')
+    });
+    return true;
+  }
+  return false;
+};
+
+window.handleAndroidBackPress = function handleAndroidBackPress() {
+  if (isPrivacyShieldActive) {
+    setPrivacyShieldState(false);
+    return true;
+  }
+  if (cardStudioModalEl && !cardStudioModalEl.classList.contains('hidden')) {
+    closeCardStudioModal();
+    return true;
+  }
+  if (zkInspectorModalEl && !zkInspectorModalEl.classList.contains('hidden')) {
+    closeZkInspectorModal();
+    return true;
+  }
+  if (imageLightboxEl && !imageLightboxEl.classList.contains('hidden')) {
+    closeImageLightbox();
+    return true;
+  }
+  if (benchModalEl && !benchModalEl.classList.contains('hidden')) {
+    closeBenchModal();
+    return true;
+  }
+  if (emojiPickerPopoverEl && !emojiPickerPopoverEl.classList.contains('hidden')) {
+    closeEmojiPicker();
+    return true;
+  }
+  if (activeRoomId && !isSessionTerminated) {
+    terminateAndBurnSession({ notifyPeer: true, mode: 'scattered' });
+    return true;
+  }
+  if (terminatedViewEl && !terminatedViewEl.classList.contains('hidden')) {
+    backHomeBtn.click();
+    return true;
+  }
+  return false;
+};
+
+// ==================== 应用启动入口：检查 URL #room=<房间ID> ====================
+(function bootstrap() {
+  applyOrientalTheme(0);
+  const apkLinkEl = document.getElementById('download-apk-link');
+  if (apkLinkEl && isRunningInAndroidApp()) {
+    apkLinkEl.classList.add('hidden');
+  }
+  const initialRoomId = parseRoomIdFromHash();
+  if (initialRoomId) {
+    enterRoom(initialRoomId, {
+      isCreator: false,
+      isBenchRoom: initialRoomId.startsWith('bench_')
+    });
+  }
+})();

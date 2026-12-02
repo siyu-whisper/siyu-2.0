@@ -1,0 +1,27 @@
+{
+  "name": "siyu-2-qichi",
+  "version": "2.0.0",
+  "description": "私语 2.0 · 栖迟庭 (Siyu 2.0) — 双盲零知识真端到端加密 · 火漆密信 · 东方声景白噪音 · 无痕纪念存根",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "siyu-2.0",
+    "zero-knowledge",
+    "e2ee",
+    "webrtc",
+    "ephemeral-chat",
+    "wax-seal",
+    "ambient-soundscape"
+  ],
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "trystero": "^0.20.1"
+  },
+  "devDependencies": {
+    "vite": "^5.4.10"
+  }
+}
