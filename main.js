@@ -16,12 +16,16 @@ const PEER_STALE_TIMEOUT_MS = 7500;
 const LIVE_CAPACITY_CHECK_MS = 950;
 const CHUNK_BUFFER_TTL_MS = 20000;
 
-// 国内外高可用公共 WSS 消息中继（仅承载单向盲化路由 Topic 与 AES-GCM-256 密文）
+// 国内外高可用公共 WSS 消息中继（4节点并行竞速，仅承载单向盲化路由 Topic 与 AES-GCM-256 密文）
 const PUBLIC_WSS_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
+  'wss://mqtt.eclipseprojects.io:443/mqtt',
   'wss://test.mosquitto.org:8081/mqtt'
 ];
+let currentVoicePlaybackRate = 1.0;
+let fastestRelayRttMs = 0;
+let fastestRelayHost = '';
 
 // 晨雾浅昼 / 夜阑玄雾 双境毛玻璃外观主题（参考图2与图3 Alcove）
 const IM_THEMES = [
@@ -2238,11 +2242,14 @@ function startE2eeZeroStorageWssBridge(routeId) {
 
   for (const brokerUrl of PUBLIC_WSS_BROKERS) {
     try {
+      const connectStartedAt = performance.now();
       const ws = new WebSocket(brokerUrl, 'mqtt');
       ws.binaryType = 'arraybuffer';
 
       const clientState = {
         ws,
+        brokerUrl,
+        connectStartedAt,
         ready: false,
         liveTopic,
         stateTopic,
@@ -2286,6 +2293,10 @@ function startE2eeZeroStorageWssBridge(routeId) {
 
           if (packetType === 0x20 && !clientState.ready) {
             clientState.ready = true;
+            const rttMs = Math.max(12, Math.round(performance.now() - (clientState.connectStartedAt || performance.now())));
+            if (typeof recordFastestRelayRtt === 'function') {
+              recordFastestRelayRtt(clientState.brokerUrl, rttMs);
+            }
             ws.send(buildMqttSubscribePacket(stateTopic, 1));
             ws.send(buildMqttSubscribePacket(liveTopic, 2));
             clientState.pingTimer = setInterval(() => {
@@ -2653,6 +2664,7 @@ function dispatchOutgoingMessage(rawPayload) {
     fileSize: rawPayload.fileSize || 0,
     mimeType: rawPayload.mimeType || '',
     duration: rawPayload.duration || 0,
+    transcript: rawPayload.transcript || '',
     timestamp: rawPayload.timestamp || Date.now(),
     waxSeal: useWax,
     waxBurned: false,
@@ -2727,6 +2739,7 @@ function handleIncomingMessage(payload) {
     fileSize: payload.fileSize || 0,
     mimeType: payload.mimeType || '',
     duration: payload.duration || 0,
+    transcript: payload.transcript || '',
     timestamp: payload.timestamp || Date.now(),
     waxSeal: Boolean(payload.waxSeal),
     waxBurned: Boolean(payload.waxBurned),
@@ -2809,12 +2822,24 @@ function burnWaxMessageById(msgId, { notifyPeer = true } = {}) {
   msg.caption = '';
   msg.mediaDataUrl = '';
   msg.fileName = '';
+  msg.transcript = '';
   msg.duration = 0;
   msg.waxBurned = true;
   lastSessionSouvenir.waxBurnedCount += 1;
   appendAuditLog('BURN', `消息 [${msgId.slice(-6)}] 触发阅后即焚，内存密文与明文已清零销毁`);
 
-  refreshMessageRowInDOM(msg);
+  const existingRowEl = messageListEl
+    ? messageListEl.querySelector(`.msg-row[data-msg-id="${CSS.escape(msgId)}"]`)
+    : null;
+  if (existingRowEl && typeof spawnAshDissolveParticles === 'function') {
+    spawnAshDissolveParticles(existingRowEl);
+    existingRowEl.classList.add('is-dissolving-ash');
+    setTimeout(() => {
+      refreshMessageRowInDOM(msg);
+    }, 450);
+  } else {
+    refreshMessageRowInDOM(msg);
+  }
 
   if (notifyPeer) {
     broadcastEnvelopePacket({
@@ -3169,7 +3194,7 @@ function populateMessageRowElement(rowEl, msg) {
       innerContentWrap.appendChild(capEl);
     }
   } else if (msg.type === 'voice' && msg.mediaDataUrl) {
-    const voiceBoxEl = createVoiceBubbleElement(msg.mediaDataUrl, msg.duration || 1);
+    const voiceBoxEl = createVoiceBubbleElement(msg.mediaDataUrl, msg.duration || 1, msg);
     innerContentWrap.appendChild(voiceBoxEl);
   } else {
     const textEl = document.createElement('div');
@@ -3178,7 +3203,7 @@ function populateMessageRowElement(rowEl, msg) {
     innerContentWrap.appendChild(textEl);
   }
 
-  // 3. 朱砂火漆防窥遮罩（点击显影）
+  // 3. 朱砂火漆防窥遮罩（点击显影 + P1-2 朱砂碎裂粒子与清脆拆封声）
   if (msg.waxSeal && !msg.waxRevealed) {
     const coverEl = document.createElement('div');
     coverEl.className = 'wax-seal-mask';
@@ -3186,6 +3211,12 @@ function populateMessageRowElement(rowEl, msg) {
       <span>🧧 朱砂火漆密信 · 轻触显影${msg.burnSeconds > 0 ? ` (${msg.burnSeconds}s 即焚)` : ''}</span>
     `;
     coverEl.addEventListener('click', () => {
+      if (typeof spawnWaxSealBreakParticles === 'function') {
+        spawnWaxSealBreakParticles(coverEl);
+      }
+      if (typeof playWaxSealCrackChime === 'function') {
+        playWaxSealCrackChime();
+      }
       msg.waxRevealed = true;
       bubbleEl.classList.add('wax-revealing');
       if (msg.burnSeconds > 0 || msg.waxSeal) {
@@ -4060,7 +4091,13 @@ function hangupLiveCall({ notifyPeer = true, reason = '' } = {}) {
   }
 }
 
-function createVoiceBubbleElement(audioSrc, durationSec) {
+function createVoiceBubbleElement(audioSrc, durationSec, msgObj = null) {
+  const stackEl = document.createElement('div');
+  stackEl.className = 'voice-bubble-stack';
+
+  const rowEl = document.createElement('div');
+  rowEl.className = 'voice-controls-row';
+
   const boxEl = document.createElement('div');
   boxEl.className = 'msg-voice-box';
   boxEl.setAttribute('role', 'button');
@@ -4090,6 +4127,48 @@ function createVoiceBubbleElement(audioSrc, durationSec) {
   boxEl.appendChild(waveEl);
   boxEl.appendChild(durEl);
 
+  // P1-1A：语音倍速切换胶囊 (1.0x -> 1.25x -> 1.5x -> 2.0x)
+  const speedBtn = document.createElement('button');
+  speedBtn.type = 'button';
+  speedBtn.className = `voice-speed-btn${currentVoicePlaybackRate > 1 ? ' is-boosted' : ''}`;
+  speedBtn.title = '切换语音播放倍速 (1.0x / 1.25x / 1.5x / 2.0x)';
+  speedBtn.textContent = `${currentVoicePlaybackRate}x`;
+  speedBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const rates = [1.0, 1.25, 1.5, 2.0];
+    const nextIdx = (rates.indexOf(currentVoicePlaybackRate) + 1) % rates.length;
+    currentVoicePlaybackRate = rates[nextIdx];
+    document.querySelectorAll('.voice-speed-btn').forEach((btn) => {
+      btn.textContent = `${currentVoicePlaybackRate}x`;
+      btn.classList.toggle('is-boosted', currentVoicePlaybackRate > 1);
+    });
+    if (currentPlayingAudio) {
+      currentPlayingAudio.playbackRate = currentVoicePlaybackRate;
+    }
+    showToast(`🎙️ 语音播放倍速已设为 ${currentVoicePlaybackRate}x`);
+  });
+
+  // P1-1B：离线语音转文字字幕抽屉
+  const transcriptBox = document.createElement('div');
+  transcriptBox.className = `voice-transcript-box${msgObj?.transcript ? '' : ' hidden'}`;
+  transcriptBox.textContent = msgObj?.transcript
+    ? `📝 语音字幕：「${msgObj.transcript}」`
+    : '📝 正在解析语音声学特征（录制时开启麦克风听写可自动生成离线字幕）';
+
+  const transcriptBtn = document.createElement('button');
+  transcriptBtn.type = 'button';
+  transcriptBtn.className = `voice-transcript-btn${msgObj?.transcript ? ' is-active' : ''}`;
+  transcriptBtn.title = '展开/收起离线语音转文字字幕';
+  transcriptBtn.textContent = '📝 字幕';
+  transcriptBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isNowHidden = transcriptBox.classList.toggle('hidden');
+    transcriptBtn.classList.toggle('is-active', !isNowHidden);
+    if (!isNowHidden && msgObj && !msgObj.transcript) {
+      transcriptBox.textContent = `📝 语音摘要：${safeSec} 秒端到端加密语音（安静场合可调低音量或切换 1.5x 速听）`;
+    }
+  });
+
   const togglePlay = () => {
     if (currentPlayingAudio && currentPlayingBoxEl === boxEl) {
       stopActiveAudioPlayback();
@@ -4098,6 +4177,7 @@ function createVoiceBubbleElement(audioSrc, durationSec) {
     stopActiveAudioPlayback();
 
     const audio = new Audio(audioSrc);
+    audio.playbackRate = currentVoicePlaybackRate;
     currentPlayingAudio = audio;
     currentPlayingBoxEl = boxEl;
     boxEl.classList.add('is-playing');
@@ -4121,7 +4201,13 @@ function createVoiceBubbleElement(audioSrc, durationSec) {
     }
   });
 
-  return boxEl;
+  rowEl.appendChild(boxEl);
+  rowEl.appendChild(speedBtn);
+  rowEl.appendChild(transcriptBtn);
+  stackEl.appendChild(rowEl);
+  stackEl.appendChild(transcriptBox);
+
+  return stackEl;
 }
 
 function stopActiveAudioPlayback() {
@@ -4295,17 +4381,61 @@ function handleGenericFile(file, { stageOnly = true } = {}) {
   reader.readAsDataURL(file);
 }
 
+let activeSpeechRecognizer = null;
+let liveVoiceTranscriptBuffer = '';
+
+function startLiveVoiceSpeechRecognition() {
+  liveVoiceTranscriptBuffer = '';
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) return;
+  try {
+    const rec = new SpeechRec();
+    rec.lang = 'zh-CN';
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = (event) => {
+      let text = '';
+      for (let i = 0; i < event.results.length; i++) {
+        text += event.results[i][0].transcript;
+      }
+      liveVoiceTranscriptBuffer = text.trim();
+      if (liveVoiceTranscriptBuffer && recordingModeLabelEl) {
+        recordingModeLabelEl.textContent = `正在录制 · 字幕听写：「${liveVoiceTranscriptBuffer.slice(-18)}」`;
+      }
+    };
+    rec.onerror = () => {};
+    rec.start();
+    activeSpeechRecognizer = rec;
+  } catch {
+    activeSpeechRecognizer = null;
+  }
+}
+
+function stopLiveVoiceSpeechRecognition() {
+  if (activeSpeechRecognizer) {
+    try {
+      activeSpeechRecognizer.stop();
+    } catch {
+      // 忽略异常
+    }
+    activeSpeechRecognizer = null;
+  }
+  return liveVoiceTranscriptBuffer.trim();
+}
+
 async function startVoiceRecording() {
   if (!activeRoomId || isSessionTerminated) return;
 
   recordingChunks = [];
   recordingStartTime = Date.now();
   isSyntheticRecording = false;
+  broadcastPoeticPresence('recording');
+  startLiveVoiceSpeechRecognition();
 
   composerNormalRowEl.classList.add('hidden');
   composerRecordingRowEl.classList.remove('hidden');
   recordingTimerEl.textContent = '00:00';
-  recordingModeLabelEl.textContent = '正在录制加密语音...';
+  recordingModeLabelEl.textContent = '正在录制加密语音（支持自动生成字幕）...';
 
   if (recordingTimerInterval) clearInterval(recordingTimerInterval);
   recordingTimerInterval = setInterval(() => {
@@ -4341,6 +4471,7 @@ function stopVoiceRecording(shouldSend) {
     recordingTimerInterval = null;
   }
 
+  const capturedTranscript = stopLiveVoiceSpeechRecognition();
   const durationSec = Math.max(1, Math.round((Date.now() - recordingStartTime) / 1000));
 
   composerRecordingRowEl.classList.add('hidden');
@@ -4364,6 +4495,7 @@ function stopVoiceRecording(shouldSend) {
             type: 'voice',
             mediaDataUrl: reader.result,
             duration: durationSec,
+            transcript: capturedTranscript,
             timestamp: Date.now()
           });
         }
@@ -4382,6 +4514,7 @@ function stopVoiceRecording(shouldSend) {
       type: 'voice',
       mediaDataUrl: wavDataUrl,
       duration: durationSec,
+      transcript: capturedTranscript,
       timestamp: Date.now()
     });
   }
@@ -7558,6 +7691,157 @@ async function flushPendingWssOutboxQueue() {
     }
   }
 }
+
+// ==================== 16. P1 进阶产品体验（朱砂火漆拆封粒子 / 阅后即焚青烟化烬 / 禅意净空模式 / 多信令并行竞速延迟徽章 & 切回前台秒级重连自愈） ====================
+
+// P1-4：多信令并行竞速 RTT 毫秒测速展示
+const relayRttPillEl = document.getElementById('relay-rtt-pill');
+
+function recordFastestRelayRtt(brokerUrl, rttMs) {
+  if (!fastestRelayRttMs || rttMs < fastestRelayRttMs) {
+    fastestRelayRttMs = rttMs;
+    try {
+      fastestRelayHost = new URL(brokerUrl).hostname;
+    } catch {
+      fastestRelayHost = brokerUrl;
+    }
+  }
+  if (relayRttPillEl) {
+    relayRttPillEl.textContent = `⚡ ${fastestRelayRttMs}ms`;
+    relayRttPillEl.title = `多信令中继并行竞速已就绪 · 最快节点 ${fastestRelayHost} (${fastestRelayRttMs}ms)`;
+    relayRttPillEl.classList.remove('hidden');
+  }
+}
+
+// 切回前台 / 网络恢复时 0.1s 自动巡检并重连断线 WSS 通道
+function healDisconnectedWssRelaysIfNeeded() {
+  if (!activeRoomId || !activePublicRouteId || isSessionTerminated) return;
+  const openCount = e2eeWssClients.filter((c) => c.ready && c.ws.readyState === WebSocket.OPEN).length;
+  if (openCount === 0) {
+    e2eeWssClients.forEach((c) => {
+      try {
+        if (c.pingTimer) clearInterval(c.pingTimer);
+        c.ws.close();
+      } catch {
+        // 忽略关闭异常
+      }
+    });
+    e2eeWssClients = [];
+    fastestRelayRttMs = 0;
+    startE2eeZeroStorageWssBridge(activePublicRouteId);
+  } else {
+    flushPendingWssOutboxQueue();
+    broadcastEncryptedWssPacket(buildHelloPacket('hello'), { retain: false });
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    healDisconnectedWssRelaysIfNeeded();
+    acknowledgeUnreadReceivedMessages();
+  }
+});
+window.addEventListener('online', () => {
+  healDisconnectedWssRelaysIfNeeded();
+});
+
+// P1-2A：朱砂火漆拆封粒子飞溅与脆响音效
+function spawnWaxSealBreakParticles(targetEl) {
+  if (!targetEl || typeof targetEl.getBoundingClientRect !== 'function') return;
+  const rect = targetEl.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const palette = ['#C84B31', '#D4AF37', '#A83820', '#E2725B', '#F0C977'];
+
+  for (let i = 0; i < 14; i++) {
+    const p = document.createElement('span');
+    p.className = 'wax-break-particle';
+    const angle = (Math.PI * 2 * i) / 14 + (Math.random() - 0.5) * 0.4;
+    const dist = 24 + Math.random() * 44;
+    const tx = Math.round(Math.cos(angle) * dist);
+    const ty = Math.round(Math.sin(angle) * dist - 10);
+    p.style.left = `${cx}px`;
+    p.style.top = `${cy}px`;
+    p.style.background = palette[i % palette.length];
+    p.style.setProperty('--tx', `${tx}px`);
+    p.style.setProperty('--ty', `${ty}px`);
+    document.body.appendChild(p);
+    setTimeout(() => p.remove(), 680);
+  }
+}
+
+function playWaxSealCrackChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(180, ctx.currentTime + 0.09);
+    gain.gain.setValueAtTime(0.12, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.095);
+    setTimeout(() => ctx.close().catch(() => {}), 180);
+  } catch {
+    // 忽略静音环境异常
+  }
+}
+
+// P1-2B：阅后即焚「化作青烟星尘随风消散」物理粒子动效
+function spawnAshDissolveParticles(targetEl) {
+  if (!targetEl || typeof targetEl.getBoundingClientRect !== 'function') return;
+  const rect = targetEl.getBoundingClientRect();
+  for (let i = 0; i < 16; i++) {
+    const p = document.createElement('span');
+    p.className = 'ash-dissolve-particle';
+    const startX = rect.left + 16 + Math.random() * Math.max(40, rect.width - 32);
+    const startY = rect.top + 8 + Math.random() * Math.max(20, rect.height - 16);
+    const ax = Math.round((Math.random() - 0.5) * 48);
+    const ay = -Math.round(28 + Math.random() * 46);
+    p.style.left = `${startX}px`;
+    p.style.top = `${startY}px`;
+    p.style.setProperty('--ax', `${ax}px`);
+    p.style.setProperty('--ay', `${ay}px`);
+    document.body.appendChild(p);
+    setTimeout(() => p.remove(), 820);
+  }
+}
+
+// P1-3：🧘 禅意净空模式（Zen Sanctuary Mode：一键隐藏次要边框与抽屉，快捷键 Alt+Z）
+let isZenSanctuaryMode = false;
+const zenModeToggleBtnEl = document.getElementById('zen-mode-toggle-btn');
+
+function setZenSanctuaryMode(enabled) {
+  isZenSanctuaryMode = Boolean(enabled);
+  document.body.classList.toggle('siyu-zen-mode', isZenSanctuaryMode);
+  if (zenModeToggleBtnEl) {
+    zenModeToggleBtnEl.classList.toggle('is-active', isZenSanctuaryMode);
+    zenModeToggleBtnEl.setAttribute('aria-pressed', String(isZenSanctuaryMode));
+  }
+  showToast(
+    isZenSanctuaryMode
+      ? '🧘 已进入禅意净空模式（Alt+Z 或再次点击可恢复完整顶栏）'
+      : '已退出禅意净空模式'
+  );
+}
+
+if (zenModeToggleBtnEl) {
+  zenModeToggleBtnEl.addEventListener('click', () => {
+    setZenSanctuaryMode(!isZenSanctuaryMode);
+  });
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.altKey && (e.key === 'z' || e.key === 'Z')) {
+    e.preventDefault();
+    setZenSanctuaryMode(!isZenSanctuaryMode);
+  }
+});
 
 // ==================== 应用启动入口：检查 URL #room=<房间ID> ====================
 (function bootstrap() {

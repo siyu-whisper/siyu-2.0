@@ -283,6 +283,7 @@
                 <div id="connection-badge" class="connection-badge waiting" role="status" aria-live="polite">
                   <span class="status-dot"></span>
                   <span id="connection-status-text">等待加入 (1/2)</span>
+                  <span id="relay-rtt-pill" class="relay-rtt-pill hidden" title="多信令中继并行竞速延迟">⚡ --ms</span>
                 </div>
               </div>
             </div>
@@ -334,6 +335,11 @@
               <!-- P0-4：窗口失焦自动防窥雾化开关 -->
               <button id="auto-blur-unfocus-btn" type="button" class="header-feather-btn is-active" title="窗口失焦自动防窥起雾：已开启（切出窗口或旁人经过时自动模糊对话）" aria-pressed="true">
                 <span>🌫️</span>
+              </button>
+
+              <!-- P1-3：禅意净空沉浸模式（一键收起周边次要控件，仅留纯净私语画布，快捷键 Alt+Z） -->
+              <button id="zen-mode-toggle-btn" type="button" class="header-feather-btn" title="禅意净空模式（Alt+Z）：隐藏周边次要控件，沉浸于纯粹双人对话" aria-pressed="false">
+                <span>🧘</span>
               </button>
 
               <button id="toggle-search-btn" type="button" class="header-feather-btn" title="搜索当前内存中的对话" aria-label="搜索消息">

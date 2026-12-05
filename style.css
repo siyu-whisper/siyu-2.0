@@ -3764,4 +3764,172 @@ body {
   }
 }
 
+/* ============================================================================
+   15. P1 进阶产品体验（语音倍速与离线转写字幕、火漆碎裂粒子、阅后即焚青烟化烬、禅意净空模式、多信令竞速延迟徽章）
+   ============================================================================ */
+
+/* 多信令并行竞速 RTT 毫秒徽章 */
+.relay-rtt-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(46, 139, 110, 0.12);
+  border: 1px solid rgba(46, 139, 110, 0.25);
+  color: var(--brand-primary);
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* 语音短讯倍速播放胶囊 (1.0x / 1.25x / 1.5x / 2.0x) 与离线语音转文字字幕栏 */
+.voice-bubble-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.voice-speed-btn,
+.voice-transcript-btn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(63, 107, 97, 0.24);
+  background: rgba(255, 255, 255, 0.45);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  flex-shrink: 0;
+}
+
+body.theme-noir-dark .voice-speed-btn,
+body.theme-noir-dark .voice-transcript-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.voice-speed-btn:hover,
+.voice-transcript-btn:hover,
+.voice-speed-btn.is-boosted,
+.voice-transcript-btn.is-active {
+  background: rgba(46, 139, 110, 0.16);
+  border-color: var(--brand-primary);
+  color: var(--brand-primary);
+}
+
+.voice-transcript-box {
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.36);
+  border-left: 2.5px solid var(--brand-primary);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  opacity: 0.92;
+}
+
+body.theme-noir-dark .voice-transcript-box {
+  background: rgba(15, 22, 28, 0.42);
+}
+
+/* 朱砂火漆拆封碎裂粒子微动效 */
+.wax-break-particle {
+  position: fixed;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 9900;
+  animation: waxParticleBurst 0.62s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes waxParticleBurst {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1.15) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--tx, 24px), var(--ty, -24px)) scale(0.2) rotate(140deg);
+  }
+}
+
+/* 阅后即焚「化作青烟星尘随风消散」物理过渡 */
+.msg-row.is-dissolving-ash {
+  pointer-events: none;
+  animation: ashSmokeDissolve 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes ashSmokeDissolve {
+  0% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0) scale(1);
+  }
+  60% {
+    opacity: 0.55;
+    filter: blur(4px) sepia(0.25);
+    transform: translateY(-8px) scale(0.985);
+  }
+  100% {
+    opacity: 0;
+    filter: blur(12px);
+    transform: translateY(-18px) scale(0.95);
+  }
+}
+
+.ash-dissolve-particle {
+  position: fixed;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 9850;
+  background: radial-gradient(circle, rgba(212, 175, 55, 0.9) 0%, rgba(142, 158, 168, 0.5) 100%);
+  animation: ashFloatUp 0.78s ease-out forwards;
+}
+
+@keyframes ashFloatUp {
+  0% {
+    opacity: 0.95;
+    transform: translate(0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--ax, 12px), var(--ay, -42px)) scale(0.15);
+  }
+}
+
+/* 🧘 禅意净空模式（Zen Sanctuary Mode：一键隐藏次要边框与抽屉，专注纯粹夜话） */
+body.siyu-zen-mode #invite-bar,
+body.siyu-zen-mode .burn-timer-capsule,
+body.siyu-zen-mode .bubble-palette-btn {
+  display: none !important;
+}
+
+body.siyu-zen-mode .siyu-icon-rail {
+  opacity: 0.22;
+  transition: opacity 0.28s ease;
+}
+
+body.siyu-zen-mode .siyu-icon-rail:hover {
+  opacity: 1;
+}
+
+#zen-mode-toggle-btn.is-active {
+  background: rgba(46, 139, 110, 0.16);
+  border-color: rgba(46, 139, 110, 0.42);
+  color: var(--brand-primary);
+}
+
+
 
