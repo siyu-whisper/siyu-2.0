@@ -204,7 +204,13 @@ function recordRoomBurnedInMemory(roomId) {
   if (!roomId) return;
   burnedRoomIds.add(roomId);
   syncWindowMemoryState();
+  if (typeof removeSavedBenchBookmarkByRoomId === 'function') {
+    removeSavedBenchBookmarkByRoomId(roomId);
+  }
 }
+
+// P0-4：断网离线暂存发送队列（手机切后台或网络闪断时暂存，重连后 0.2s 自动补发）
+const pendingWssOutboxQueue = [];
 
 // 当前房间运行态（全部驻留内存，离开即销毁）
 let activeRooms = [];
@@ -1341,7 +1347,7 @@ function isRunningInAndroidApp() {
 function extractDirectRoomIdFromText(rawText) {
   const text = (rawText || '').trim();
   if (!text) return null;
-  const poeticMatch = text.match(/〖栖迟密令[·:：]([A-Za-z0-9_-]{8,64})〗/);
+  const poeticMatch = text.match(/〖(?:栖迟密令|私语赴约笺)[·:：]([A-Za-z0-9_-]{8,64})〗/);
   if (poeticMatch && poeticMatch[1]) {
     return poeticMatch[1].trim();
   }
@@ -2301,6 +2307,10 @@ function startE2eeZeroStorageWssBridge(routeId) {
                 { retain: true }
               );
             }
+            if (typeof flushPendingWssOutboxQueue === 'function') {
+              flushPendingWssOutboxQueue();
+            }
+            syncInMemoryHistoryToPeers();
           } else if (packetType === 0x30) {
             let pIdx = idx;
             const topicLen = (buf[pIdx] << 8) | buf[pIdx + 1];
@@ -2340,7 +2350,23 @@ async function broadcastEncryptedWssPacket(
   { retain = false, targetClients = e2eeWssClients, keyPromise = roomCryptoKeyPromise } = {}
 ) {
   const readyClients = targetClients.filter((c) => c.ready && c.ws.readyState === WebSocket.OPEN);
-  if (readyClients.length === 0) return;
+  if (readyClients.length === 0) {
+    if (
+      targetClients === e2eeWssClients &&
+      packet &&
+      packet.kind &&
+      packet.kind !== 'poetic-presence' &&
+      packet.kind !== 'hello' &&
+      packet.kind !== 'hello-ack'
+    ) {
+      const msgId = packet.payload?.id;
+      const alreadyQueued = msgId && pendingWssOutboxQueue.some((item) => item.packet?.payload?.id === msgId);
+      if (!alreadyQueued && pendingWssOutboxQueue.length < 60) {
+        pendingWssOutboxQueue.push({ packet, retain, queuedAt: Date.now() });
+      }
+    }
+    return;
+  }
 
   try {
     const plainJson = JSON.stringify(packet);
@@ -5153,6 +5179,9 @@ async function probeBenchRoomPresence(rawPhrase, rawPin = '') {
 }
 
 function openBenchModal(defaultMode = 'join') {
+  if (typeof renderSavedBenchBookmarksUI === 'function') {
+    renderSavedBenchBookmarksUI();
+  }
   if (benchModalEl) {
     benchModalEl.classList.remove('hidden');
   }
@@ -5176,6 +5205,11 @@ async function confirmEnterBenchRoom() {
     showPasscodeDuplicateError('请先输入你们的专属密令！');
     if (benchPhraseInputEl) benchPhraseInputEl.focus();
     return;
+  }
+
+  if (typeof handlePoeticInviteTextOrClipboard === 'function') {
+    const handledPoetic = await handlePoeticInviteTextOrClipboard(phrase);
+    if (handledPoetic) return;
   }
 
   // 1. 静态防重与最小复杂度门禁（无论是新建还是进入，均拒绝过于简单的高碰撞口令）
@@ -5265,6 +5299,10 @@ async function confirmEnterBenchRoom() {
 
   // 3. 验证通过：登记该专属密令并永久进入同一个加密房间
   recordPasscodeRoomClaimed(derivedRoomId);
+  const rememberBenchChk = document.getElementById('remember-bench-checkbox');
+  if ((!rememberBenchChk || rememberBenchChk.checked) && typeof saveTrustedBenchBookmark === 'function') {
+    saveTrustedBenchBookmark(derivedRoomId, phrase, pinVal);
+  }
   const wasCreateMode = currentBenchModalMode === 'create';
   closeBenchModal();
   enterRoom(derivedRoomId, {
@@ -6160,15 +6198,18 @@ function broadcastPoeticPresence(action = 'typing') {
 
 function handleRemotePoeticPresence(alias, action) {
   if (!poeticPresenceBarEl || !poeticPresenceTextEl) return;
-  poeticPresenceTextEl.textContent =
-    action === 'recording'
-      ? `${alias} 正在录制语音私语...`
-      : `${alias} 正在研墨落字...`;
+  if (action === 'recording') {
+    poeticPresenceTextEl.textContent = `🎙️ ${alias} 正在录一段轻音...`;
+  } else if (action === 'soul-card') {
+    poeticPresenceTextEl.textContent = `🃏 ${alias} 正在抽取走心话题签...`;
+  } else {
+    poeticPresenceTextEl.textContent = `✦ ${alias} 正在斟酌字句...`;
+  }
   poeticPresenceBarEl.classList.remove('hidden');
   if (remotePresenceHideTimer) clearTimeout(remotePresenceHideTimer);
   remotePresenceHideTimer = setTimeout(() => {
     poeticPresenceBarEl.classList.add('hidden');
-  }, 3000);
+  }, 3200);
 }
 
 function hideRemotePoeticPresence() {
@@ -6421,9 +6462,9 @@ window.addEventListener('keydown', (e) => {
     if (now - lastEscPressAt < 420) {
       e.preventDefault();
       lastEscPressAt = 0;
-      // 双击 Esc 仅允许快速落锁，已落锁状态下严禁绕过密码直接解锁
-      if (!isPrivacyShieldActive) {
-        setPrivacyShieldState(true);
+      // 双击 Esc：若当前未处于密码锁屏，立即一秒切换/恢复《古文观止 · 晚明小品选读》伪装老板键
+      if (!isPrivacyShieldActive && typeof toggleCamouflageBossMode === 'function') {
+        toggleCamouflageBossMode();
       }
     } else {
       lastEscPressAt = now;
@@ -6643,6 +6684,10 @@ function playAmbientSoundscape(rawSceneId, { notifyPeer = true } = {}) {
     const btnScene = normalizeSceneId(btn.dataset.sound || 'off');
     btn.classList.toggle('is-active', btnScene === currentSoundscapeId);
   });
+
+  if (typeof updateTopbarSoundscapeBadge === 'function') {
+    updateTopbarSoundscapeBadge(currentSoundscapeId);
+  }
 
   if (currentSoundscapeId === 'off') {
     if (notifyPeer && activeRoomId && !isSessionTerminated) {
@@ -6904,22 +6949,22 @@ function renderInvitationPosterCanvas() {
   ctx.fillText(`发信人：${myProfile.alias}（专属气泡：${myProfile.swatchName || '山矾雾青'}）`, 48, 128);
 
   const tokenText = isCurrentBenchRoom && currentBenchPhrase
-    ? `【私语长椅密令】${currentBenchPhrase}`
-    : `【私语密函】${buildInviteUrl(activeRoomId || 'siyu')}`;
+    ? `「晚来天欲雪，能饮一杯无 · 赴约长椅【${currentBenchPhrase}${currentBenchPin ? `#${currentBenchPin}` : ''}】」`
+    : `「今夜月色如水，宜去竹影长椅听风 · 〖私语赴约笺·${activeRoomId || 'siyu'}〗」`;
   if (poeticInviteTokenTextEl) {
     poeticInviteTokenTextEl.textContent = tokenText;
   }
 
   ctx.fillStyle = '#3F6B61';
-  ctx.font = '15px monospace';
-  ctx.fillText(tokenText.slice(0, 42), 48, 200);
-  if (tokenText.length > 42) {
-    ctx.fillText(tokenText.slice(42, 84), 48, 226);
+  ctx.font = '15px "Noto Serif SC", serif';
+  ctx.fillText(tokenText.slice(0, 32), 48, 200);
+  if (tokenText.length > 32) {
+    ctx.fillText(tokenText.slice(32, 68), 48, 228);
   }
 
   ctx.fillStyle = '#84929E';
   ctx.font = '14px sans-serif';
-  ctx.fillText('零落盘 · 端到端加密 · 一人一色莫兰迪毛玻璃气泡', 48, h - 52);
+  ctx.fillText('复制口令发给密友 · 打开私语点击「📋 粘贴赴约口令」即可一键进房', 48, h - 52);
 }
 
 if (openCardStudioBtn && cardStudioModalEl) {
@@ -6936,10 +6981,10 @@ if (closeCardStudioBtn && cardStudioModalEl) {
 if (copyPoeticTokenBtn) {
   copyPoeticTokenBtn.addEventListener('click', async () => {
     const tokenText = isCurrentBenchRoom && currentBenchPhrase
-      ? `【私语长椅密令】${currentBenchPhrase}`
-      : `【私语密函】${buildInviteUrl(activeRoomId || '')}`;
+      ? `「晚来天欲雪，能饮一杯无 · 赴约长椅【${currentBenchPhrase}${currentBenchPin ? `#${currentBenchPin}` : ''}】」`
+      : `「今夜月色如水，宜去竹影长椅听风 · 〖私语赴约笺·${activeRoomId || ''}〗」`;
     await copyTextSafely(tokenText);
-    showToast('📜 已复制花笺诗意口令');
+    showToast('📜 已复制诗意伪装赴约口令（发到微信后对方可一键粘贴直达）');
   });
 }
 if (downloadPosterBtn && invitationPosterCanvasEl) {
@@ -7057,9 +7102,467 @@ window.handleAndroidBackPress = function handleAndroidBackPress() {
   return false;
 };
 
+// ==================== 15. P0 卓越化产品迭代特性集（常驻长椅免输回座 / 诗意口令解析 / 顶栏共听声景 / 走心话题盲盒 / 古文伪装老板键 / 窗口失焦自动防窥雾化 / 断网离线暂存自动补发） ====================
+const SAVED_BENCHES_STORAGE_KEY = 'siyu2_saved_benches_v1';
+
+function loadSavedBenchesFromStorage() {
+  try {
+    const raw = window.localStorage && window.localStorage.getItem(SAVED_BENCHES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item) => item && typeof item.roomId === 'string' && typeof item.phrase === 'string' && !burnedRoomIds.has(item.roomId)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedBenchesToStorage(list) {
+  try {
+    if (window.localStorage) {
+      window.localStorage.setItem(SAVED_BENCHES_STORAGE_KEY, JSON.stringify(list.slice(0, 8)));
+    }
+  } catch {
+    // 忽略无痕模式限制
+  }
+}
+
+function saveTrustedBenchBookmark(roomId, phrase, pin = '') {
+  if (!roomId || !phrase || burnedRoomIds.has(roomId)) return;
+  const cleanPhrase = phrase.trim();
+  const cleanPin = (pin || '').trim();
+  const list = loadSavedBenchesFromStorage().filter((b) => b.roomId !== roomId && b.phrase !== cleanPhrase);
+  list.unshift({
+    roomId,
+    phrase: cleanPhrase,
+    pin: cleanPin,
+    savedAt: Date.now()
+  });
+  persistSavedBenchesToStorage(list);
+  renderSavedBenchBookmarksUI();
+}
+
+function removeSavedBenchBookmarkByRoomId(roomId) {
+  if (!roomId) return;
+  const list = loadSavedBenchesFromStorage().filter((b) => b.roomId !== roomId);
+  persistSavedBenchesToStorage(list);
+  renderSavedBenchBookmarksUI();
+}
+
+function renderSavedBenchBookmarksUI() {
+  const list = loadSavedBenchesFromStorage();
+  const containers = [
+    {
+      wrap: document.getElementById('landing-saved-benches-wrap'),
+      listEl: document.getElementById('landing-saved-benches-list')
+    },
+    {
+      wrap: document.getElementById('modal-saved-benches-wrap'),
+      listEl: document.getElementById('modal-saved-benches-list')
+    }
+  ];
+
+  containers.forEach(({ wrap, listEl }) => {
+    if (!wrap || !listEl) return;
+    if (list.length === 0) {
+      wrap.classList.add('hidden');
+      listEl.innerHTML = '';
+      return;
+    }
+    wrap.classList.remove('hidden');
+    listEl.innerHTML = '';
+    list.forEach((item) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'saved-bench-pill';
+      btn.title = `免输一键回座长椅「${item.phrase}」`;
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = `🪑 ${item.phrase}${item.pin ? `#${item.pin}` : ''}`;
+      const delSpan = document.createElement('span');
+      delSpan.className = 'saved-bench-remove';
+      delSpan.textContent = '✕';
+      delSpan.title = '从本机移除此长椅书签';
+
+      delSpan.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        removeSavedBenchBookmarkByRoomId(item.roomId);
+        showToast(`已移除长椅书签「${item.phrase}」`);
+      });
+
+      btn.addEventListener('click', () => {
+        if (burnedRoomIds.has(item.roomId)) {
+          removeSavedBenchBookmarkByRoomId(item.roomId);
+          showToast('🔥 该长椅已被彻底销毁作废，不可重回');
+          return;
+        }
+        closeBenchModal();
+        enterRoom(item.roomId, {
+          isCreator: false,
+          isBenchRoom: true,
+          benchPhrase: item.phrase,
+          benchPin: item.pin || ''
+        });
+        showToast(`🪑 已免输回座专属长椅「${item.phrase}」`);
+      });
+
+      btn.appendChild(labelSpan);
+      btn.appendChild(delSpan);
+      listEl.appendChild(btn);
+    });
+  });
+}
+
+async function handlePoeticInviteTextOrClipboard(rawText) {
+  const text = (rawText || '').trim();
+  if (!text) return false;
+
+  // 1. 检查是否包含直接房间 ID 或 〖私语赴约笺·...〗 / URL #room=
+  const directRoomId = extractDirectRoomIdFromText(text);
+  if (directRoomId) {
+    if (burnedRoomIds.has(directRoomId)) {
+      showToast('🔥 该密函或房间已彻底销毁作废，无法加入');
+      return true;
+    }
+    closeBenchModal();
+    enterRoom(directRoomId, {
+      isCreator: false,
+      isBenchRoom: directRoomId.startsWith('bench_')
+    });
+    showToast('📜 已识别诗意赴约口令，直达私语房间');
+    return true;
+  }
+
+  // 2. 检查是否包含 赴约长椅【密令#PIN】 或 【私语长椅密令】密令
+  const benchMatch =
+    text.match(/赴约长椅【([^】]+)】/) ||
+    text.match(/【私语长椅密令】([^\s】]+)/);
+  if (benchMatch && benchMatch[1]) {
+    const rawCred = benchMatch[1].trim();
+    const [phrasePart, pinPart = ''] = rawCred.split('#');
+    const derived = await deriveBenchRoomIdFromPhrase(phrasePart, pinPart);
+    if (derived) {
+      if (burnedRoomIds.has(derived)) {
+        showToast(`🔥 该长椅密令「${phrasePart}」已彻底销毁作废，不可重回`);
+        return true;
+      }
+      saveTrustedBenchBookmark(derived, phrasePart, pinPart);
+      closeBenchModal();
+      enterRoom(derived, {
+        isCreator: false,
+        isBenchRoom: true,
+        benchPhrase: phrasePart,
+        benchPin: pinPart
+      });
+      showToast(`🪑 已识别长椅赴约口令「${phrasePart}」，直达长椅`);
+      return true;
+    }
+  }
+  return false;
+}
+
+const pastePoeticInviteBtnEl = document.getElementById('paste-poetic-invite-btn');
+if (pastePoeticInviteBtnEl) {
+  pastePoeticInviteBtnEl.addEventListener('click', async () => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        const clip = (await navigator.clipboard.readText()).trim();
+        if (clip && (await handlePoeticInviteTextOrClipboard(clip))) {
+          return;
+        }
+      }
+    } catch {
+      // 浏览器未授权剪贴板直接读取时打开输入框引导粘贴
+    }
+    openBenchModal('join');
+    if (benchPhraseInputEl) {
+      benchPhraseInputEl.focus();
+    }
+    showToast('请在输入框中粘贴好友发来的诗意赴约口令或专属密令');
+  });
+}
+
+// P0-3：顶栏常驻双人同频环境声景胶囊菜单
+const topbarSoundscapeWrapEl = document.getElementById('topbar-soundscape-wrap');
+const topbarSoundscapeBtnEl = document.getElementById('topbar-soundscape-btn');
+const topbarSoundscapePopoverEl = document.getElementById('topbar-soundscape-popover');
+const topbarSoundscapeIconEl = document.getElementById('topbar-soundscape-icon');
+const topbarSoundscapeLabelEl = document.getElementById('topbar-soundscape-label');
+
+function updateTopbarSoundscapeBadge(sceneId) {
+  const metaMap = {
+    off: { icon: '🎧', label: '声景', playing: false },
+    rain: { icon: '🌧️', label: '夜雨', playing: true },
+    bamboo: { icon: '🍃', label: '竹风', playing: true },
+    hearth: { icon: '🔥', label: '围炉', playing: true },
+    bowl: { icon: '🔔', label: '颂钵', playing: true }
+  };
+  const info = metaMap[sceneId] || metaMap.off;
+  if (topbarSoundscapeIconEl) topbarSoundscapeIconEl.textContent = info.icon;
+  if (topbarSoundscapeLabelEl) topbarSoundscapeLabelEl.textContent = info.label;
+  if (topbarSoundscapeBtnEl) {
+    topbarSoundscapeBtnEl.classList.toggle('is-playing', info.playing);
+  }
+}
+
+if (topbarSoundscapeBtnEl && topbarSoundscapePopoverEl) {
+  topbarSoundscapeBtnEl.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const isHidden = topbarSoundscapePopoverEl.classList.toggle('hidden');
+    topbarSoundscapeBtnEl.setAttribute('aria-expanded', String(!isHidden));
+  });
+}
+
+// P0-2：深夜走心灵魂发问签（36问 / 微醺真心话盲盒）
+const SOUL_PROMPT_DECK = {
+  icebreak: {
+    label: '🌙 初识破冰',
+    cards: [
+      '如果今晚可以瞬间瞬移到世界上的任意一个角落坐一会儿，你最想去哪里？',
+      '最近一周里，有没有哪一个微小的瞬间让你觉得“生活还挺温柔的”？',
+      '如果不考虑收入和世俗标准，你最想从事的理想职业是什么？',
+      '你手机相册里最近拍下的一张舍不得删的照片，背后有什么小故事？',
+      '在别人眼里你通常是什么性格？但只有你自己知道的隐藏一面是什么？'
+    ]
+  },
+  intimacy36: {
+    label: '💞 亲密36问',
+    cards: [
+      '对你来说，“完美的一天”会是怎么度过的？从早到晚有哪些细节？',
+      '如果水晶球能告诉你关于你自己、你的人生或未来的任何一个真相，你想知道什么？',
+      '在你目前的人生中，最令你心怀感激的一件事或一个人是谁？',
+      '在一段亲密或知己关系里，你最看重对方给你的哪种感觉？',
+      '有没有一件你一直很想做、却因为种种原因还没去做的事？为什么？',
+      '如果今晚是我们最后一次能够这样毫无保留地深聊，有什么话是你一定会告诉我的？'
+    ]
+  },
+  latenight: {
+    label: '🍷 深夜微醺',
+    cards: [
+      '深夜一个人失眠的时候，你脑海里最常浮现的念头是什么？',
+      '你上一次真正卸下所有防备痛快哭一场，或者开怀大笑是什么时候？',
+      '如果可以给三年前的自己发一条只有二十个字的私语，你会写什么？',
+      '你心里有没有一个从来没有对身边熟人讲起过的小秘密或遗憾？',
+      '此时此刻，闭上眼睛深呼吸三秒，你内心最渴望被理解的一件事是什么？'
+    ]
+  },
+  soul: {
+    label: '🌌 灵魂共鸣',
+    cards: [
+      '你觉得人与人之间最高级的默契是什么样的？你曾遇到过吗？',
+      '当情绪跌入谷底的时候，你更希望有人安静抱抱你，还是陪你聊透它？',
+      '如果把你现在的内心状态比作一种天气或一首曲子，它会是什么？',
+      '我们相识以来，我对你说过的哪句话或哪个举动曾让你印象最深？',
+      '在未来的漫长岁月里，你最害怕失去的东西是什么？'
+    ]
+  }
+};
+
+let currentSoulCat = 'icebreak';
+let currentSoulCardIdx = 0;
+
+const soulPromptWrapEl = document.getElementById('soul-prompt-wrap');
+const soulPromptBtnEl = document.getElementById('soul-prompt-btn');
+const soulPromptPopoverEl = document.getElementById('soul-prompt-popover');
+const soulCardPreviewEl = document.getElementById('soul-card-preview');
+const drawNextSoulBtnEl = document.getElementById('draw-next-soul-btn');
+const sendSoulPromptBtnEl = document.getElementById('send-soul-prompt-btn');
+
+function renderCurrentSoulCard() {
+  const deck = SOUL_PROMPT_DECK[currentSoulCat] || SOUL_PROMPT_DECK.icebreak;
+  const cardText = deck.cards[currentSoulCardIdx % deck.cards.length];
+  if (soulCardPreviewEl) {
+    soulCardPreviewEl.textContent = `“${cardText}”`;
+  }
+}
+
+if (soulPromptBtnEl && soulPromptPopoverEl) {
+  soulPromptBtnEl.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const isHidden = soulPromptPopoverEl.classList.toggle('hidden');
+    soulPromptBtnEl.setAttribute('aria-expanded', String(!isHidden));
+    if (!isHidden) {
+      renderCurrentSoulCard();
+      broadcastPoeticPresence('soul-card');
+    }
+  });
+}
+
+document.querySelectorAll('.soul-cat-tab').forEach((tabBtn) => {
+  tabBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    currentSoulCat = tabBtn.dataset.cat || 'icebreak';
+    currentSoulCardIdx = Math.floor(
+      Math.random() * ((SOUL_PROMPT_DECK[currentSoulCat]?.cards.length) || 1)
+    );
+    document.querySelectorAll('.soul-cat-tab').forEach((b) => {
+      b.classList.toggle('is-active', b === tabBtn);
+    });
+    renderCurrentSoulCard();
+  });
+});
+
+if (drawNextSoulBtnEl) {
+  drawNextSoulBtnEl.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const deck = SOUL_PROMPT_DECK[currentSoulCat] || SOUL_PROMPT_DECK.icebreak;
+    currentSoulCardIdx = (currentSoulCardIdx + 1) % deck.cards.length;
+    renderCurrentSoulCard();
+    broadcastPoeticPresence('soul-card');
+  });
+}
+
+if (sendSoulPromptBtnEl) {
+  sendSoulPromptBtnEl.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const deck = SOUL_PROMPT_DECK[currentSoulCat] || SOUL_PROMPT_DECK.icebreak;
+    const cardText = deck.cards[currentSoulCardIdx % deck.cards.length];
+    if (soulPromptPopoverEl) soulPromptPopoverEl.classList.add('hidden');
+    dispatchOutgoingMessage({
+      type: 'text',
+      text: `🃏【走心话题签 · ${deck.label}】\n「${cardText}」`,
+      timestamp: Date.now()
+    });
+    currentSoulCardIdx = (currentSoulCardIdx + 1) % deck.cards.length;
+  });
+}
+
+document.addEventListener('click', (ev) => {
+  if (
+    topbarSoundscapePopoverEl &&
+    !topbarSoundscapePopoverEl.classList.contains('hidden') &&
+    topbarSoundscapeWrapEl &&
+    !topbarSoundscapeWrapEl.contains(ev.target)
+  ) {
+    topbarSoundscapePopoverEl.classList.add('hidden');
+  }
+  if (
+    soulPromptPopoverEl &&
+    !soulPromptPopoverEl.classList.contains('hidden') &&
+    soulPromptWrapEl &&
+    !soulPromptWrapEl.contains(ev.target)
+  ) {
+    soulPromptPopoverEl.classList.add('hidden');
+  }
+});
+
+// P0-4A：一秒古文伪装老板键（双击 Esc 或点击左侧古籍按钮）
+let isCamouflageBossActive = false;
+const camouflageBossBtnEl = document.getElementById('camouflage-boss-btn');
+const camouflageOverlayEl = document.getElementById('camouflage-reader-overlay');
+const exitCamouflageBtnEl = document.getElementById('exit-camouflage-btn');
+
+function setCamouflageBossMode(active) {
+  isCamouflageBossActive = Boolean(active);
+  if (camouflageOverlayEl) {
+    camouflageOverlayEl.classList.toggle('hidden', !isCamouflageBossActive);
+  }
+  if (camouflageBossBtnEl) {
+    camouflageBossBtnEl.classList.toggle('is-active', isCamouflageBossActive);
+  }
+  if (isCamouflageBossActive) {
+    document.title = '古文观止 · 晚明山水小品文研读笔记';
+    if (soundscapeAudioCtx && soundscapeAudioCtx.state === 'running') {
+      try {
+        soundscapeAudioCtx.suspend();
+      } catch {
+        // 忽略异常
+      }
+    }
+  } else {
+    document.title = DEFAULT_DOC_TITLE;
+    if (currentSoundscapeId !== 'off' && soundscapeAudioCtx && soundscapeAudioCtx.state === 'suspended') {
+      try {
+        soundscapeAudioCtx.resume();
+      } catch {
+        // 忽略异常
+      }
+    }
+  }
+}
+
+function toggleCamouflageBossMode() {
+  setCamouflageBossMode(!isCamouflageBossActive);
+}
+
+if (camouflageBossBtnEl) {
+  camouflageBossBtnEl.addEventListener('click', () => {
+    setCamouflageBossMode(true);
+  });
+}
+if (exitCamouflageBtnEl) {
+  exitCamouflageBtnEl.addEventListener('click', () => {
+    setCamouflageBossMode(false);
+  });
+}
+
+// P0-4B：窗口失焦自动防窥起雾（切出窗口自动高斯模糊，鼠标移回或轻触立即散雾）
+let isAutoBlurOnUnfocusEnabled = true;
+const autoBlurUnfocusBtnEl = document.getElementById('auto-blur-unfocus-btn');
+const unfocusBlurVeilEl = document.getElementById('unfocus-blur-veil');
+
+function setUnfocusVeilVisible(visible) {
+  if (!unfocusBlurVeilEl) return;
+  if (!isAutoBlurOnUnfocusEnabled || !activeRoomId || isSessionTerminated) {
+    unfocusBlurVeilEl.classList.add('hidden');
+    return;
+  }
+  unfocusBlurVeilEl.classList.toggle('hidden', !visible);
+}
+
+if (autoBlurUnfocusBtnEl) {
+  autoBlurUnfocusBtnEl.addEventListener('click', () => {
+    isAutoBlurOnUnfocusEnabled = !isAutoBlurOnUnfocusEnabled;
+    autoBlurUnfocusBtnEl.classList.toggle('is-active', isAutoBlurOnUnfocusEnabled);
+    autoBlurUnfocusBtnEl.setAttribute('aria-pressed', String(isAutoBlurOnUnfocusEnabled));
+    autoBlurUnfocusBtnEl.title = isAutoBlurOnUnfocusEnabled
+      ? '窗口失焦自动防窥起雾：已开启（切出窗口或旁人经过时自动模糊对话）'
+      : '窗口失焦自动防窥起雾：已关闭（点击开启）';
+    if (!isAutoBlurOnUnfocusEnabled) {
+      setUnfocusVeilVisible(false);
+    }
+    showToast(
+      isAutoBlurOnUnfocusEnabled
+        ? '🌫️ 已开启窗口失焦自动起雾防窥'
+        : '已关闭窗口失焦自动起雾'
+    );
+  });
+}
+
+window.addEventListener('blur', () => {
+  if (isAutoBlurOnUnfocusEnabled && activeRoomId && !isSessionTerminated) {
+    setUnfocusVeilVisible(true);
+  }
+});
+window.addEventListener('focus', () => {
+  setUnfocusVeilVisible(false);
+});
+if (unfocusBlurVeilEl) {
+  unfocusBlurVeilEl.addEventListener('pointermove', () => setUnfocusVeilVisible(false));
+  unfocusBlurVeilEl.addEventListener('pointerdown', () => setUnfocusVeilVisible(false));
+}
+
+// P0-4C：断网离线暂存发送队列自动重发
+async function flushPendingWssOutboxQueue() {
+  if (pendingWssOutboxQueue.length === 0) return;
+  const readyClients = e2eeWssClients.filter((c) => c.ready && c.ws.readyState === WebSocket.OPEN);
+  if (readyClients.length === 0) return;
+
+  const batch = pendingWssOutboxQueue.splice(0, pendingWssOutboxQueue.length);
+  for (const item of batch) {
+    try {
+      await broadcastEncryptedWssPacket(item.packet, { retain: Boolean(item.retain) });
+    } catch {
+      // 忽略单包补发异常
+    }
+  }
+}
+
 // ==================== 应用启动入口：检查 URL #room=<房间ID> ====================
 (function bootstrap() {
   applyImTheme(currentThemeIndex);
+  renderSavedBenchBookmarksUI();
   appendAuditLog('CRYPTO', '私语 Web Crypto 引擎就绪 · 零知识内存沙箱初始化完成');
   const initialRoomId = parseRoomIdFromHash();
   if (initialRoomId) {
