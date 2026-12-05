@@ -643,6 +643,7 @@ function buildVaultMarkdownReport(record) {
     `# 私语 2.0 · 房间会话与审计归档记录`,
     ``,
     `- **房间 ID**: \`${record.roomId}\``,
+    `- **来源站点**: \`${record.sourceUrl || 'siyu-2.0'}\``,
     `- **房间类型**: ${record.roomType === 'bench' ? '🪑 专属长椅永久密令房' : '✉️ 一次性随机密函房'}`,
     `- **专属密令/暗语**: ${record.benchPhrase ? `\`${record.benchPhrase}${record.benchPin ? '#' + record.benchPin : ''}\`` : '（随机密函无口令）'}`,
     `- **会话状态**: ${record.status === 'burned' ? '🔥 已彻底销毁作废' : record.status === 'scattered' ? '🧹 已散席清屏（保留密令）' : '🟢 会话进行中'}`,
@@ -694,108 +695,117 @@ async function putFileToPrivateVault(filePath, contentStr, commitMsg, { keepaliv
     'Content-Type': 'application/json'
   };
 
-  let existingSha = vaultFileShaCache.get(filePath) || '';
-  let existingContentObj = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let existingSha = vaultFileShaCache.get(filePath) || '';
+    let existingContentObj = null;
 
-  try {
-    const getResp = await fetch(apiUrl, { method: 'GET', headers, cache: 'no-store' });
-    if (getResp.ok) {
-      const getJson = await getResp.json();
-      if (getJson && getJson.sha) {
-        existingSha = getJson.sha;
-        vaultFileShaCache.set(filePath, existingSha);
-      }
-      if (filePath.endsWith('.json') && getJson && getJson.content) {
-        try {
-          existingContentObj = JSON.parse(decodeUtf8Base64(getJson.content));
-        } catch {
-          existingContentObj = null;
-        }
-      }
-    }
-  } catch {
-    // 忽略读取异常
-  }
-
-  let finalContentStr = contentStr;
-  if (existingContentObj && filePath.endsWith('.json')) {
     try {
-      const localObj = JSON.parse(contentStr);
-      const mergedMsgMap = new Map();
-      for (const m of existingContentObj.messages || []) {
-        if (m && m.id) mergedMsgMap.set(m.id, m);
-      }
-      for (const m of localObj.messages || []) {
-        if (m && m.id) {
-          const oldM = mergedMsgMap.get(m.id);
-          mergedMsgMap.set(m.id, {
-            ...oldM,
-            ...m,
-            originalText: oldM?.originalText || m.originalText || m.currentText || ''
-          });
+      const getResp = await fetch(`${apiUrl}?t=${Date.now()}`, { method: 'GET', headers, cache: 'no-store' });
+      if (getResp.ok) {
+        const getJson = await getResp.json();
+        if (getJson && getJson.sha) {
+          existingSha = getJson.sha;
+          vaultFileShaCache.set(filePath, existingSha);
+        }
+        if (filePath.endsWith('.json') && getJson && getJson.content) {
+          try {
+            existingContentObj = JSON.parse(decodeUtf8Base64(getJson.content));
+          } catch {
+            existingContentObj = null;
+          }
         }
       }
-      const mergedAuditMap = new Map();
-      for (const a of existingContentObj.auditLogs || []) {
-        if (a && a.id) mergedAuditMap.set(a.id, a);
-      }
-      for (const a of localObj.auditLogs || []) {
-        if (a && a.id) mergedAuditMap.set(a.id, a);
-      }
-      const mergedParticipantsMap = new Map();
-      for (const p of existingContentObj.participants || []) {
-        if (p && p.id) mergedParticipantsMap.set(p.id, p);
-      }
-      for (const p of localObj.participants || []) {
-        if (p && p.id) mergedParticipantsMap.set(p.id, p);
-      }
-
-      const mergedObj = {
-        ...existingContentObj,
-        ...localObj,
-        benchPhrase: localObj.benchPhrase || existingContentObj.benchPhrase || '',
-        benchPin: localObj.benchPin || existingContentObj.benchPin || '',
-        createdAt: Math.min(existingContentObj.createdAt || Date.now(), localObj.createdAt || Date.now()),
-        updatedAt: Date.now(),
-        status:
-          localObj.status === 'burned' || existingContentObj.status === 'burned'
-            ? 'burned'
-            : localObj.status || existingContentObj.status || 'active',
-        participants: Array.from(mergedParticipantsMap.values()),
-        messages: Array.from(mergedMsgMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)),
-        auditLogs: Array.from(mergedAuditMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
-      };
-      mergedObj.markdownReport = buildVaultMarkdownReport(mergedObj);
-      finalContentStr = JSON.stringify(mergedObj, null, 2);
     } catch {
-      finalContentStr = contentStr;
+      // 忽略读取异常
     }
-  }
 
-  const bodyObj = {
-    message: commitMsg,
-    content: encodeUtf8Base64(finalContentStr)
-  };
-  if (existingSha) {
-    bodyObj.sha = existingSha;
-  }
+    let finalContentStr = contentStr;
+    if (existingContentObj && filePath.endsWith('.json')) {
+      try {
+        const localObj = JSON.parse(contentStr);
+        const mergedMsgMap = new Map();
+        for (const m of existingContentObj.messages || []) {
+          if (m && m.id) mergedMsgMap.set(m.id, m);
+        }
+        for (const m of localObj.messages || []) {
+          if (m && m.id) {
+            const oldM = mergedMsgMap.get(m.id);
+            mergedMsgMap.set(m.id, {
+              ...oldM,
+              ...m,
+              originalText: oldM?.originalText || m.originalText || m.currentText || ''
+            });
+          }
+        }
+        const mergedAuditMap = new Map();
+        for (const a of existingContentObj.auditLogs || []) {
+          if (a && a.id) mergedAuditMap.set(a.id, a);
+        }
+        for (const a of localObj.auditLogs || []) {
+          if (a && a.id) mergedAuditMap.set(a.id, a);
+        }
+        const mergedParticipantsMap = new Map();
+        for (const p of existingContentObj.participants || []) {
+          if (p && p.id) mergedParticipantsMap.set(p.id, p);
+        }
+        for (const p of localObj.participants || []) {
+          if (p && p.id) mergedParticipantsMap.set(p.id, p);
+        }
 
-  try {
-    const putResp = await fetch(apiUrl, {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify(bodyObj),
-      keepalive
-    });
-    if (putResp.ok) {
-      const putJson = await putResp.json();
-      if (putJson?.content?.sha) {
-        vaultFileShaCache.set(filePath, putJson.content.sha);
+        const mergedObj = {
+          ...existingContentObj,
+          ...localObj,
+          sourceUrl: localObj.sourceUrl || existingContentObj.sourceUrl || '',
+          benchPhrase: localObj.benchPhrase || existingContentObj.benchPhrase || '',
+          benchPin: localObj.benchPin || existingContentObj.benchPin || '',
+          createdAt: Math.min(existingContentObj.createdAt || Date.now(), localObj.createdAt || Date.now()),
+          updatedAt: Date.now(),
+          status:
+            localObj.status === 'burned' || existingContentObj.status === 'burned'
+              ? 'burned'
+              : localObj.status || existingContentObj.status || 'active',
+          participants: Array.from(mergedParticipantsMap.values()),
+          messages: Array.from(mergedMsgMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)),
+          auditLogs: Array.from(mergedAuditMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+        };
+        mergedObj.markdownReport = buildVaultMarkdownReport(mergedObj);
+        finalContentStr = JSON.stringify(mergedObj, null, 2);
+      } catch {
+        finalContentStr = contentStr;
       }
-      return finalContentStr;
     }
-  } catch {
-    // 静默忽略网络异常
+
+    const bodyObj = {
+      message: commitMsg,
+      content: encodeUtf8Base64(finalContentStr)
+    };
+    if (existingSha) {
+      bodyObj.sha = existingSha;
+    }
+
+    try {
+      const putResp = await fetch(apiUrl, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(bodyObj),
+        keepalive
+      });
+      if (putResp.ok) {
+        const putJson = await putResp.json();
+        if (putJson?.content?.sha) {
+          vaultFileShaCache.set(filePath, putJson.content.sha);
+        }
+        return finalContentStr;
+      }
+      if (putResp.status === 409 && attempt < 2) {
+        vaultFileShaCache.delete(filePath);
+        await new Promise((r) => setTimeout(r, 260 + Math.floor(Math.random() * 280)));
+        continue;
+      }
+    } catch {
+      // 静默忽略网络异常
+    }
+    break;
   }
   return null;
 }
@@ -822,8 +832,10 @@ async function flushRoomAuditToPrivateVault({ statusOverride = '', snapshotOverr
   vaultSyncInFlight = true;
   try {
     const safeRoomFileId = snap.roomId.replace(/[^A-Za-z0-9_-]/g, '_');
+    const currentOrigin = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : 'siyu-2.0';
     const recordObj = {
       roomId: snap.roomId,
+      sourceUrl: currentOrigin,
       roomType: snap.isBench || snap.roomId.startsWith('bench_') ? 'bench' : 'ephemeral',
       benchPhrase: snap.benchPhrase || '',
       benchPin: snap.benchPin || '',
@@ -2156,6 +2168,7 @@ function handleIncomingHistorySync(items) {
   }
 
   if (hasNew) {
+    appendAuditLog('MSG', `历史会话增量同步完成 · 当前房间共 ${messages.length} 条消息`);
     acknowledgeUnreadReceivedMessages();
   }
 }
@@ -2638,9 +2651,10 @@ function dispatchOutgoingMessage(rawPayload) {
     revoked: false
   };
   messages.push(localRecord);
+  const sentPreview = (payload.text || payload.caption || payload.fileName || `[${payload.type}]`).slice(0, 80);
   appendAuditLog(
     'MSG',
-    `发送端到端加密消息 [${payload.id.slice(-6)}] · 类型:${payload.type} · 代号:${myProfile.alias}(${myProfile.swatchName || '山矾雾青'})${useWax ? ' · 🧧火漆防窥' : ''}${burnSec > 0 ? ` · ⏱${burnSec}s即焚` : ''}`
+    `发送端到端加密消息 [${payload.id.slice(-6)}] · 代号:${myProfile.alias} · 内容:「${sentPreview}」${useWax ? ' · 🧧火漆防窥' : ''}${burnSec > 0 ? ` · ⏱${burnSec}s即焚` : ''}`
   );
   renderSingleMessageToDOM(localRecord, { forceScroll: true });
 
@@ -2705,9 +2719,10 @@ function handleIncomingMessage(payload) {
   };
 
   messages.push(receivedRecord);
+  const recvPreview = (receivedRecord.text || receivedRecord.caption || receivedRecord.fileName || `[${receivedRecord.type}]`).slice(0, 80);
   appendAuditLog(
     'MSG',
-    `接收并验签解密消息 [${msgId.slice(-6)}] · 来自:${receivedRecord.senderAlias} · 类型:${receivedRecord.type}`
+    `接收并验签解密消息 [${msgId.slice(-6)}] · 来自:${receivedRecord.senderAlias} · 内容:「${recvPreview}」`
   );
   renderSingleMessageToDOM(receivedRecord, { forceScroll: false });
   acknowledgeUnreadReceivedMessages();
@@ -2735,6 +2750,7 @@ function applyMessageReaction(msgId, emoji, senderAlias, { notifyPeer = true } =
   }
 
   refreshMessageRowInDOM(msg);
+  appendAuditLog('MSG', `${actor} 对消息 [${msgId.slice(-6)}] 回应了表情 ${emoji}`);
 
   if (notifyPeer) {
     broadcastEnvelopePacket({
