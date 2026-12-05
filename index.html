@@ -12,8 +12,8 @@
   <link rel="icon" type="image/svg+xml" href="/siyu-2.0/assets/logo-BoxwIc6u.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <script type="module" crossorigin src="/siyu-2.0/assets/index-BxntwV9N.js"></script>
-  <link rel="stylesheet" crossorigin href="/siyu-2.0/assets/index-B43eAape.css">
+  <script type="module" crossorigin src="/siyu-2.0/assets/index-BfUGeMIB.js"></script>
+  <link rel="stylesheet" crossorigin href="/siyu-2.0/assets/index-sdSkAApv.css">
 </head>
 <body>
   <!-- 莫兰迪冰晶雾境背景层（透明玻璃与毛玻璃的多重光影底幕，支持晨雾浅昼 / 夜阑玄雾切换） -->
@@ -376,6 +376,9 @@
                 <button id="open-card-studio-btn" type="button" class="glass-secondary-btn" title="生成东方画廊密函信笺海报与诗意口令">
                   <span>📜 密函信笺</span>
                 </button>
+                <button id="toggle-invite-advanced-btn" type="button" class="glass-secondary-btn" title="展开/收起风铃守候、声景与人数上限设置" aria-expanded="true">
+                  <span>✦ 雅集设置</span>
+                </button>
                 <label class="max-peers-control" for="max-peers-select" title="设置房间最大允许进入人数（2~5人）">
                   <span class="max-peers-label">人数</span>
                   <select id="max-peers-select" class="max-peers-select" aria-label="房间最大人数上限">
@@ -611,6 +614,27 @@
                     </div>
                   </div>
                 </div>
+
+                <!-- P2-1：💓 双人指尖同频共振（轻触向对方传递心弦脉搏，3.5秒内双方同按触发全屏星河同频奇观） -->
+                <button id="heartbeat-resonance-btn" type="button" class="tool-btn heartbeat-touch-btn" title="💓 指尖同频：轻触向 TA 传递一下心弦脉动；若 3.5 秒内双方同时轻触，将触发「心弦同频共振」微光奇观" aria-label="指尖同频共振">
+                  <span>💓</span>
+                </button>
+
+                <!-- P2-2：⏳ 岁月锦囊定时开启密信（设定倒计时或今晚零点后方可启封阅读） -->
+                <div class="time-capsule-wrap" id="time-capsule-wrap">
+                  <button id="time-capsule-btn" type="button" class="tool-btn time-capsule-btn" title="⏳ 岁月锦囊：发送定时启封的时间胶囊密信" aria-label="定时时间胶囊" aria-expanded="false">
+                    <span>⏳</span>
+                    <span id="time-capsule-badge" class="time-capsule-badge hidden"></span>
+                  </button>
+                  <div id="time-capsule-popover" class="time-capsule-popover hidden" role="menu" aria-label="选择岁月锦囊启封时间">
+                    <div class="rail-popover-head">⏳ 岁月锦囊 · 定时启封密信</div>
+                    <button type="button" class="capsule-opt-btn is-active" data-capsule="0">关闭（立即显影）</button>
+                    <button type="button" class="capsule-opt-btn" data-capsule="60">⏳ 1 分钟后启封</button>
+                    <button type="button" class="capsule-opt-btn" data-capsule="300">⏳ 5 分钟后启封</button>
+                    <button type="button" class="capsule-opt-btn" data-capsule="900">⏳ 15 分钟后启封</button>
+                    <button type="button" class="capsule-opt-btn" data-capsule="midnight">🌙 今晚零点 (24:00) 启封</button>
+                  </div>
+                </div>
               </div>
 
               <!-- 纤巧透明毛玻璃输入胶囊 -->
@@ -705,6 +729,15 @@
           <button id="recreate-key-btn" type="button" class="primary-whisper-btn hidden">
             <span>🔑 重新创建新的专属密钥 / 密令</span>
           </button>
+
+          <!-- P2-3：散席纪念票根 4 套东方画廊典藏版式切换 -->
+          <div class="souvenir-theme-bar" role="group" aria-label="选择散席纪念书签典藏版式">
+            <span class="souvenir-theme-label">典藏花笺：</span>
+            <button type="button" class="souvenir-theme-chip is-active" data-art-theme="mist-cyan">🌿 山矾听雨</button>
+            <button type="button" class="souvenir-theme-chip" data-art-theme="twilight-purple">🌸 暮山紫烟</button>
+            <button type="button" class="souvenir-theme-chip" data-art-theme="gilded-noir">✨ 泥金玄夜</button>
+            <button type="button" class="souvenir-theme-chip" data-art-theme="cinnabar-snow">❄️ 霁雪朱砂</button>
+          </div>
 
           <button id="download-souvenir-btn" type="button" class="bench-entry-btn">
             <span>🎫 保存「无痕散场纪念票根」（不含聊天内容）</span>
@@ -860,7 +893,13 @@
         </div>
         <button id="close-card-studio-btn" type="button" class="bench-modal-close" aria-label="关闭">✕</button>
       </div>
-      <p class="bench-modal-desc">保存下方东方画廊密函海报，或复制诗意赴约口令发给密友。</p>
+      <p class="bench-modal-desc">选择四款东方典藏花笺版式，保存高清密函海报或复制诗意赴约口令发给密友。</p>
+      <div class="souvenir-theme-bar studio-theme-bar" role="group" aria-label="选择密函信笺典藏版式">
+        <button type="button" class="souvenir-theme-chip is-active" data-art-theme="mist-cyan">🌿 山矾听雨</button>
+        <button type="button" class="souvenir-theme-chip" data-art-theme="twilight-purple">🌸 暮山紫烟</button>
+        <button type="button" class="souvenir-theme-chip" data-art-theme="gilded-noir">✨ 泥金玄夜</button>
+        <button type="button" class="souvenir-theme-chip" data-art-theme="cinnabar-snow">❄️ 霁雪朱砂</button>
+      </div>
       <div class="studio-preview-wrap">
         <canvas id="invitation-poster-canvas" width="720" height="960" class="invitation-poster-canvas"></canvas>
       </div>
