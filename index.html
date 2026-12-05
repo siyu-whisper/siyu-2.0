@@ -12,8 +12,8 @@
   <link rel="icon" type="image/svg+xml" href="/siyu-2.0/assets/logo-BoxwIc6u.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <script type="module" crossorigin src="/siyu-2.0/assets/index-DhYKEd73.js"></script>
-  <link rel="stylesheet" crossorigin href="/siyu-2.0/assets/index-D7eCM65C.css">
+  <script type="module" crossorigin src="/siyu-2.0/assets/index-BeV7RZKp.js"></script>
+  <link rel="stylesheet" crossorigin href="/siyu-2.0/assets/index-Cjn-D5wr.css">
 </head>
 <body>
   <!-- 莫兰迪冰晶雾境背景层（透明玻璃与毛玻璃的多重光影底幕，支持晨雾浅昼 / 夜阑玄雾切换） -->
@@ -103,7 +103,16 @@
               <span>凭专属密令 · 去我们的长椅</span>
               <span id="landing-bench-waiting-dot" class="bench-waiting-dot hidden" title="微风已至 · TA 正候你"></span>
             </button>
-            <span class="help-tip-badge" tabindex="0" data-tip="约定同一个专属密令，无需每次发送链接，随时输入密令即可进入同一个私密房间。">?</span>
+            <button id="paste-poetic-invite-btn" type="button" class="poetic-paste-quick-btn" title="复制好友发来的诗意赴约口令或密函链接后，点击此处一键直达房间">
+              <span>📋 粘贴赴约口令</span>
+            </button>
+            <span class="help-tip-badge" tabindex="0" data-tip="约定同一个专属密令，无需每次发送链接，随时输入密令即可进入同一个私密房间；也可直接粘贴好友发来的诗意赴约口令一键进房。">?</span>
+          </div>
+
+          <!-- P0-1：本机信任长椅免输书签（一键回座） -->
+          <div id="landing-saved-benches-wrap" class="saved-benches-wrap hidden" aria-label="本机常驻长椅一键回座">
+            <div class="saved-benches-label">🪑 常驻长椅 · 免输一键回座：</div>
+            <div id="landing-saved-benches-list" class="saved-benches-list"></div>
           </div>
         </div>
       </div>
@@ -199,11 +208,19 @@
               </svg>
             </button>
 
-            <!-- 7. 防窥毛玻璃遮罩（快捷键 Alt+P / 双击 Esc） -->
-            <button id="privacy-shield-btn" type="button" class="rail-icon-btn" data-tooltip="防窥护盾 (Alt+P)" aria-label="开启防窥毛玻璃遮罩">
+            <!-- 7. 防窥毛玻璃遮罩（快捷键 Alt+P） -->
+            <button id="privacy-shield-btn" type="button" class="rail-icon-btn" data-tooltip="密码锁屏护盾 (Alt+P)" aria-label="开启防窥毛玻璃遮罩">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
                 <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" stroke-linecap="round" stroke-linejoin="round"/>
                 <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+
+            <!-- 7.5 一秒古文伪装老板键（双击 Esc） -->
+            <button id="camouflage-boss-btn" type="button" class="rail-icon-btn" data-tooltip="古文伪装老板键 (双击Esc)" aria-label="切换古文读书笔记伪装页">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </button>
           </nav>
@@ -288,6 +305,27 @@
                   <rect x="2" y="5" width="14" height="14" rx="2.5" stroke-linecap="round" stroke-linejoin="round"/>
                   <polygon points="22 7 16 12 22 17 22 7" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
+              </button>
+
+              <!-- P0-3：顶栏常驻双人同频环境声景胶囊菜单（即使密函栏收起也可随时一键共听夜雨/围炉） -->
+              <div class="topbar-pop-wrap" id="topbar-soundscape-wrap">
+                <button id="topbar-soundscape-btn" type="button" class="header-feather-btn soundscape-quick-btn" title="双人同频共听声景（夜雨 / 竹风 / 围炉 / 颂钵）" aria-label="双人共听声景" aria-expanded="false">
+                  <span id="topbar-soundscape-icon">🎧</span>
+                  <span id="topbar-soundscape-label" class="topbar-soundscape-label">声景</span>
+                </button>
+                <div id="topbar-soundscape-popover" class="topbar-soundscape-popover hidden" role="menu" aria-label="选择双人同频声景">
+                  <div class="rail-popover-head">🎧 双人同频共听声景</div>
+                  <button type="button" class="soundscape-chip soundscape-menu-item is-active" data-sound="off">🔇 静音（关闭声景）</button>
+                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="rain">🌧️ 江南夜雨（同频助眠）</button>
+                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="bamboo">🍃 竹林听风（清幽白噪）</button>
+                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="hearth">🔥 围炉夜话（松柴暖火）</button>
+                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="bowl">🔔 空谷颂钵（冥想泛音）</button>
+                </div>
+              </div>
+
+              <!-- P0-4：窗口失焦自动防窥雾化开关 -->
+              <button id="auto-blur-unfocus-btn" type="button" class="header-feather-btn is-active" title="窗口失焦自动防窥起雾：已开启（切出窗口或旁人经过时自动模糊对话）" aria-pressed="true">
+                <span>🌫️</span>
               </button>
 
               <button id="toggle-search-btn" type="button" class="header-feather-btn" title="搜索当前内存中的对话" aria-label="搜索消息">
@@ -441,6 +479,13 @@
             </div>
           </div>
 
+          <!-- P0-4：窗口失焦自动防窥起雾遮罩（鼠标移回或点击立即无感消散） -->
+          <div id="unfocus-blur-veil" class="unfocus-blur-veil hidden" aria-hidden="true">
+            <div class="unfocus-veil-pill">
+              <span>🌫️ 窗口已失焦 · 雾隐防窥保护中（移回鼠标或轻触即散）</span>
+            </div>
+          </div>
+
           <!-- 未读消息回到底部悬浮胶囊 -->
           <button id="scroll-bottom-btn" type="button" class="scroll-bottom-btn hidden" aria-label="回到底部最新私语">
             <span>↓ 新私语</span>
@@ -535,6 +580,31 @@
                   </svg>
                 </button>
                 <input id="generic-file-input" type="file" accept="*/*" class="hidden" />
+
+                <!-- P0-2：深夜走心灵魂发问签（36问 / 微醺真心话盲盒） -->
+                <div class="soul-prompt-wrap" id="soul-prompt-wrap">
+                  <button id="soul-prompt-btn" type="button" class="tool-btn soul-prompt-btn" title="抽取深夜走心话题签（亲密36问 / 微醺真心话）" aria-label="抽取走心话题签" aria-expanded="false">
+                    <span>🃏</span>
+                  </button>
+                  <div id="soul-prompt-popover" class="soul-prompt-popover hidden" role="dialog" aria-label="走心话题盲盒">
+                    <div class="soul-popover-header">
+                      <span class="soul-popover-title">✦ 深夜走心话题签</span>
+                      <div class="soul-cat-tabs" role="tablist">
+                        <button type="button" class="soul-cat-tab is-active" data-cat="icebreak">🌙 破冰</button>
+                        <button type="button" class="soul-cat-tab" data-cat="intimacy36">💞 36问</button>
+                        <button type="button" class="soul-cat-tab" data-cat="latenight">🍷 微醺</button>
+                        <button type="button" class="soul-cat-tab" data-cat="soul">🌌 灵魂</button>
+                      </div>
+                    </div>
+                    <div id="soul-card-preview" class="soul-card-preview">
+                      “如果今晚可以毫无顾忌地向对方提一个问题，你最想问什么？”
+                    </div>
+                    <div class="soul-popover-actions">
+                      <button id="draw-next-soul-btn" type="button" class="soul-btn-ghost">🎲 换一签</button>
+                      <button id="send-soul-prompt-btn" type="button" class="soul-btn-primary">✨ 投递此话题</button>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <!-- 纤巧透明毛玻璃输入胶囊 -->
@@ -699,6 +769,16 @@
             </button>
           </div>
           <input id="bench-pin-input" type="hidden" value="" />
+
+          <!-- P0-1：本机信任长椅免输记忆开关 & 已存长椅快捷胶囊 -->
+          <label class="remember-bench-row" for="remember-bench-checkbox">
+            <input id="remember-bench-checkbox" type="checkbox" checked />
+            <span>📌 在本机记住这张长椅（下次免输密令一键回座，彻底销毁时自动清除）</span>
+          </label>
+          <div id="modal-saved-benches-wrap" class="saved-benches-wrap modal-saved-benches hidden">
+            <div class="saved-benches-label">🪑 本机已存长椅（点击免输秒进）：</div>
+            <div id="modal-saved-benches-list" class="saved-benches-list"></div>
+          </div>
         </div>
       </div>
 
@@ -842,6 +922,43 @@
       <button id="unlock-shield-btn" type="button" class="primary-whisper-btn shield-unlock-btn">
         <span id="unlock-shield-btn-text">验证密码并回到私语</span>
       </button>
+    </div>
+  </div>
+
+  <!-- ==================== P0-4：一秒古文伪装老板键（双击 Esc 瞬间切换为《古文观止 · 晚明小品选读》，不露任何聊天痕迹） ==================== -->
+  <div id="camouflage-reader-overlay" class="camouflage-reader-overlay hidden" role="dialog" aria-modal="true" aria-label="古文观止晚明小品选读笔记">
+    <div class="camouflage-reader-container">
+      <header class="camouflage-reader-header">
+        <div class="camouflage-book-meta">
+          <span class="camouflage-vol-tag">卷十一 · 明清山水小品文精读</span>
+          <h2 class="camouflage-book-title">《陶庵梦忆 · 湖心亭看雪》与《记承天寺夜游》对读札记</h2>
+        </div>
+        <button id="exit-camouflage-btn" type="button" class="camouflage-exit-seal" title="双击 Esc 或点击此书签返回私语">
+          卷叁 · 归
+        </button>
+      </header>
+      <article class="camouflage-article-body">
+        <section class="camouflage-passage">
+          <h3>一、原文选录 · 张岱《湖心亭看雪》</h3>
+          <p>崇祯五年十二月，余住西湖。大雪三日，湖中人鸟声俱绝。是日更定矣，余拏一小舟，拥毳衣炉火，独诏湖心亭看雪。雾凇沆砀，天与云与山与水，上下一白。湖上影子，惟长堤一痕、湖心亭一点、与余舟一芥、舟中人两三粒而已。</p>
+          <p>到亭上，有两人铺毡对坐，一童子烧酒炉正沸。见余大喜曰：“湖中焉得更有此人！”拉余同饮。余强饮三大白而别。问其姓氏，是金陵人，客此。及下船，舟子喃喃曰：“莫说相公痴，更有痴似相公者。”</p>
+        </section>
+        <section class="camouflage-passage">
+          <h3>二、原文选录 · 苏轼《记承天寺夜游》</h3>
+          <p>元丰六年十月十二日夜，解衣欲睡，月色入户，欣然起行。念无与为乐者，遂至承天寺寻张怀民。怀民亦未寝，相与步于中庭。庭下如积水空明，水中藻、荇交横，盖竹柏影也。何夜无月？何处无竹柏？但少闲人如吾两人者耳。</p>
+        </section>
+        <section class="camouflage-notes">
+          <h3>三、研读批注与审美意象分析</h3>
+          <ul>
+            <li><strong>白描技法与空间尺度</strong>：“一痕”、“一点”、“一芥”、“两三粒”，由远及近、由大及小，于天地苍茫浩渺之间见人之微渺与精神之独立。</li>
+            <li><strong>知己偶遇之清欢</strong>：无论是风雪湖心亭之“强饮三大白”，抑或承天寺中庭之“步于积水空明”，皆以极简笔墨写尽幽人雅士于喧嚣尘世外之同频共鸣。</li>
+          </ul>
+        </section>
+      </article>
+      <footer class="camouflage-reader-footer">
+        <span>古籍文献数字化校勘阅读工作台 · 页码 142 / 360</span>
+        <span>快捷键提示：按 Esc 键翻页批注</span>
+      </footer>
     </div>
   </div>
 
