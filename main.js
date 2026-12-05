@@ -1749,10 +1749,18 @@ function enterRoom(roomId, { isCreator = false, isBenchRoom = false, benchPhrase
         });
       }
 
-      // 1. 启动 Trystero WebRTC P2P 双策略房间（使用单向盲化后的 routeId）
+      // 1. 启动 Trystero WebRTC P2P 双策略房间（使用单向盲化后的 routeId + 全球多节点 STUN 级联穿透配置）
+      const rtcConfig = {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' },
+          { urls: 'stun:global.stun.twilio.com:3478' }
+        ]
+      };
       const strategies = [
-        () => joinMqttRoom({ appId: APP_ID, relayUrls: PUBLIC_WSS_BROKERS }, routeId),
-        () => joinNostrRoom({ appId: APP_ID }, routeId)
+        () => joinMqttRoom({ appId: APP_ID, relayUrls: PUBLIC_WSS_BROKERS, rtcConfig }, routeId),
+        () => joinNostrRoom({ appId: APP_ID, rtcConfig }, routeId)
       ];
 
       for (const createRoom of strategies) {
@@ -2012,6 +2020,10 @@ function handleEnvelopePacket(packet) {
     applyMessageEditById(packet.payload.id, packet.payload.text, { notifyPeer: false });
   } else if (packet.kind === 'read' && Array.isArray(packet.payload?.ids)) {
     applyReadReceiptIds(packet.payload.ids);
+  } else if (packet.kind === 'heartbeat-pulse') {
+    if (typeof handleRemoteHeartbeatPulse === 'function') {
+      handleRemoteHeartbeatPulse(packet);
+    }
   } else if (packet.kind === 'peer-leave') {
     handlePeerDeparture(packet.senderId);
   }
@@ -2669,6 +2681,7 @@ function dispatchOutgoingMessage(rawPayload) {
     waxSeal: useWax,
     waxBurned: false,
     burnSeconds: burnSec,
+    unlockAt: Number(rawPayload.unlockAt ?? (typeof computeNextTimeCapsuleUnlockAt === 'function' ? computeNextTimeCapsuleUnlockAt() : 0)) || 0,
     replyTo: replySnapshot,
     reactions: {},
     originSenderId: selfId,
@@ -2744,6 +2757,7 @@ function handleIncomingMessage(payload) {
     waxSeal: Boolean(payload.waxSeal),
     waxBurned: Boolean(payload.waxBurned),
     burnSeconds: Number(payload.burnSeconds) || 0,
+    unlockAt: Number(payload.unlockAt) || 0,
     replyTo: payload.replyTo || null,
     reactions: payload.reactions || {},
     direction: 'received',
@@ -3226,6 +3240,26 @@ function populateMessageRowElement(rowEl, msg) {
       }
     });
     bubbleEl.appendChild(coverEl);
+  }
+
+  // 3.5 P2-2：岁月锦囊定时开启遮罩（未到启封时刻前双方均不可窥看，倒计时归零自动启封显影）
+  if (msg.unlockAt && Date.now() < msg.unlockAt) {
+    innerContentWrap.classList.add('hidden');
+    const capsuleMaskEl = document.createElement('div');
+    capsuleMaskEl.className = 'time-capsule-mask';
+    const unlockDate = new Date(msg.unlockAt);
+    const unlockTimeStr = unlockDate.toLocaleTimeString('zh-CN', { hour12: false });
+    const remainSec = Math.max(1, Math.ceil((msg.unlockAt - Date.now()) / 1000));
+    const mm = String(Math.floor(remainSec / 60)).padStart(2, '0');
+    const ss = String(remainSec % 60).padStart(2, '0');
+    capsuleMaskEl.innerHTML = `
+      <span class="time-capsule-title">⏳ 岁月锦囊密信 · 尚未至启封时刻</span>
+      <span class="time-capsule-countdown" data-capsule-msg-id="${msg.id}">将于 ${unlockTimeStr} 自动启封（剩余 ${mm}:${ss}）</span>
+    `;
+    bubbleEl.appendChild(capsuleMaskEl);
+    if (typeof startTimeCapsuleUnlockTimer === 'function') {
+      startTimeCapsuleUnlockTimer(msg.id, msg.unlockAt);
+    }
   }
 
   bubbleEl.appendChild(innerContentWrap);
@@ -7055,31 +7089,101 @@ document.querySelectorAll('.soundscape-chip, #soundscape-bar .sound-chip').forEa
   });
 });
 
-// 10.12 诗意密函海报工坊与散席纪念存根绘制
+// 10.12 诗意密函海报工坊与散席纪念存根绘制（P2-3 支持 4 款东方典藏花笺版式）
+const ORIENTAL_ART_THEMES = {
+  'mist-cyan': {
+    name: '山矾听雨 · 宋韵宣纸',
+    bgStart: '#F6F3EC',
+    bgEnd: '#E6EFEA',
+    border: 'rgba(63, 107, 97, 0.35)',
+    title: '#243038',
+    subtitle: '#52606B',
+    accent: '#3F6B61',
+    muted: '#7B8A96',
+    sealBg: '#B84A39',
+    sealText: '听风叙',
+    poem: '竹影摇窗夜未央，一瓯春雪话寻常。'
+  },
+  'twilight-purple': {
+    name: '暮山紫烟 · 晚唐花笺',
+    bgStart: '#F8F2F6',
+    bgEnd: '#EBE4F2',
+    border: 'rgba(116, 86, 138, 0.35)',
+    title: '#2F2338',
+    subtitle: '#645372',
+    accent: '#74568A',
+    muted: '#8D7E99',
+    sealBg: '#A6445D',
+    sealText: '暮山紫',
+    poem: '落霞与孤鹜齐飞，秋水共长天一色。'
+  },
+  'gilded-noir': {
+    name: '泥金玄夜 · 乌金描金',
+    bgStart: '#161B22',
+    bgEnd: '#0E1318',
+    border: 'rgba(212, 175, 55, 0.48)',
+    title: '#F2E6C9',
+    subtitle: '#C7B68E',
+    accent: '#D4AF37',
+    muted: '#8A806A',
+    sealBg: '#C84B31',
+    sealText: '玄夜鉴',
+    poem: '醉后不知天在水，满船清梦压星河。'
+  },
+  'cinnabar-snow': {
+    name: '霁雪朱砂 · 湖心看雪',
+    bgStart: '#FCFBF9',
+    bgEnd: '#F4ECE8',
+    border: 'rgba(184, 74, 57, 0.36)',
+    title: '#2B2220',
+    subtitle: '#6B5752',
+    accent: '#B84A39',
+    muted: '#94807B',
+    sealBg: '#B84A39',
+    sealText: '湖心雪',
+    poem: '莫说相公痴，更有痴似相公者。'
+  }
+};
+let currentArtGalleryTheme = 'mist-cyan';
+
 function renderInvitationPosterCanvas() {
   if (!invitationPosterCanvasEl) return;
   const ctx = invitationPosterCanvasEl.getContext('2d');
   if (!ctx) return;
   const w = invitationPosterCanvasEl.width;
   const h = invitationPosterCanvasEl.height;
+  const theme = ORIENTAL_ART_THEMES[currentArtGalleryTheme] || ORIENTAL_ART_THEMES['mist-cyan'];
 
   const grad = ctx.createLinearGradient(0, 0, w, h);
-  grad.addColorStop(0, '#F6F3EC');
-  grad.addColorStop(1, '#E6EFEA');
+  grad.addColorStop(0, theme.bgStart);
+  grad.addColorStop(1, theme.bgEnd);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  ctx.strokeStyle = 'rgba(63, 107, 97, 0.28)';
+  ctx.strokeStyle = theme.border;
   ctx.lineWidth = 2;
   ctx.strokeRect(24, 24, w - 48, h - 48);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(32, 32, w - 64, h - 64);
 
-  ctx.fillStyle = '#243038';
+  // 右上角朱砂闲章
+  ctx.fillStyle = theme.sealBg;
+  ctx.fillRect(w - 108, 52, 52, 52);
+  ctx.fillStyle = '#FFF9F2';
+  ctx.font = '600 15px "Noto Serif SC", serif';
+  ctx.fillText(theme.sealText, w - 104, 83);
+
+  ctx.fillStyle = theme.title;
   ctx.font = '600 28px "Noto Serif SC", serif';
-  ctx.fillText('私语 · 诗意密函笺', 48, 86);
+  ctx.fillText(`私语 · ${theme.name}`, 48, 86);
 
-  ctx.fillStyle = '#52606B';
+  ctx.fillStyle = theme.subtitle;
   ctx.font = '16px "Noto Serif SC", serif';
   ctx.fillText(`发信人：${myProfile.alias}（专属气泡：${myProfile.swatchName || '山矾雾青'}）`, 48, 128);
+
+  ctx.fillStyle = theme.muted;
+  ctx.font = 'italic 15px "Noto Serif SC", serif';
+  ctx.fillText(`「${theme.poem}」`, 48, 162);
 
   const tokenText = isCurrentBenchRoom && currentBenchPhrase
     ? `「晚来天欲雪，能饮一杯无 · 赴约长椅【${currentBenchPhrase}${currentBenchPin ? `#${currentBenchPin}` : ''}】」`
@@ -7088,15 +7192,15 @@ function renderInvitationPosterCanvas() {
     poeticInviteTokenTextEl.textContent = tokenText;
   }
 
-  ctx.fillStyle = '#3F6B61';
-  ctx.font = '15px "Noto Serif SC", serif';
-  ctx.fillText(tokenText.slice(0, 32), 48, 200);
+  ctx.fillStyle = theme.accent;
+  ctx.font = '600 15px "Noto Serif SC", serif';
+  ctx.fillText(tokenText.slice(0, 32), 48, 214);
   if (tokenText.length > 32) {
-    ctx.fillText(tokenText.slice(32, 68), 48, 228);
+    ctx.fillText(tokenText.slice(32, 68), 48, 242);
   }
 
-  ctx.fillStyle = '#84929E';
-  ctx.font = '14px sans-serif';
+  ctx.fillStyle = theme.muted;
+  ctx.font = '13.5px sans-serif';
   ctx.fillText('复制口令发给密友 · 打开私语点击「📋 粘贴赴约口令」即可一键进房', 48, h - 52);
 }
 
@@ -7139,43 +7243,61 @@ function updateSouvenirTicketDOM() {
 
 if (downloadTicketBtn) {
   downloadTicketBtn.addEventListener('click', () => {
+    const theme = ORIENTAL_ART_THEMES[currentArtGalleryTheme] || ORIENTAL_ART_THEMES['mist-cyan'];
     const canvas = document.createElement('canvas');
-    canvas.width = 680;
-    canvas.height = 300;
+    canvas.width = 760;
+    canvas.height = 340;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = '#F5F2EB';
+    const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+    grad.addColorStop(0, theme.bgStart);
+    grad.addColorStop(1, theme.bgEnd);
+    ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = 'rgba(63, 107, 97, 0.35)';
+
+    ctx.strokeStyle = theme.border;
     ctx.lineWidth = 2;
     ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(27, 27, canvas.width - 54, canvas.height - 54);
 
-    ctx.fillStyle = '#3F6B61';
+    // 朱砂闲章
+    ctx.fillStyle = theme.sealBg;
+    ctx.fillRect(canvas.width - 96, 42, 48, 48);
+    ctx.fillStyle = '#FFF9F2';
+    ctx.font = '600 14px "Noto Serif SC", serif';
+    ctx.fillText(theme.sealText, canvas.width - 93, 71);
+
+    ctx.fillStyle = theme.accent;
     ctx.font = 'bold 17px "Noto Serif SC", serif';
-    ctx.fillText('私语 · 端到端零知识散席纪念签', 42, 62);
+    ctx.fillText(`私语 · 端到端零知识散席纪念签（${theme.name}）`, 42, 62);
 
-    ctx.fillStyle = '#232A31';
-    ctx.font = 'bold 26px "Noto Serif SC", serif';
-    ctx.fillText(`${lastSessionSouvenir.selfAlias}  ⇄  ${lastSessionSouvenir.peerAlias}`, 42, 132);
+    ctx.fillStyle = theme.title;
+    ctx.font = 'bold 27px "Noto Serif SC", serif';
+    ctx.fillText(`${lastSessionSouvenir.selfAlias}  ⇄  ${lastSessionSouvenir.peerAlias}`, 42, 128);
 
-    ctx.fillStyle = '#5A6570';
+    ctx.fillStyle = theme.subtitle;
     ctx.font = '15px "Noto Serif SC", serif';
     ctx.fillText(
       `共叙时长 ${lastSessionSouvenir.durationMinutes} 分钟 · 共计 ${lastSessionSouvenir.messageCount} 句私语已从内存彻底归零`,
       42,
-      188
+      178
     );
 
-    ctx.fillStyle = '#2E8B6E';
+    ctx.fillStyle = theme.muted;
+    ctx.font = 'italic 14.5px "Noto Serif SC", serif';
+    ctx.fillText(`「${theme.poem}」`, 42, 222);
+
+    ctx.fillStyle = theme.accent;
     ctx.font = '13px monospace';
-    ctx.fillText('ZERO-KNOWLEDGE VERIFIED · 0 Bytes Stored on Relay or Disk', 42, 244);
+    ctx.fillText('ZERO-KNOWLEDGE VERIFIED · 0 Bytes Stored on Relay or Disk', 42, 278);
 
     const a = document.createElement('a');
     a.href = canvas.toDataURL('image/png');
-    a.download = `siyu-souvenir-${Date.now()}.png`;
+    a.download = `siyu-souvenir-${currentArtGalleryTheme}-${Date.now()}.png`;
     a.click();
-    showToast('🎫 散席纪念书签已保存（不含任何聊天正文）');
+    showToast(`🎫 已保存「${theme.name}」典藏纪念书签（不含任何聊天正文）`);
   });
 }
 
@@ -7841,6 +7963,273 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     setZenSanctuaryMode(!isZenSanctuaryMode);
   }
+});
+
+// ==================== 17. P1 补充完善 & P2 情感温度与东方美学典藏（💓指尖同频共振 / ⏳岁月锦囊定时密信 / 🌌四款典藏花笺版式 / ✦雅集设置折叠） ====================
+
+// P1-3 补充：密函抽屉「✦ 雅集设置」展开/收起
+const toggleInviteAdvancedBtnEl = document.getElementById('toggle-invite-advanced-btn');
+const benchChimeRowEl = document.querySelector('#invite-bar .bench-chime-row');
+if (toggleInviteAdvancedBtnEl && benchChimeRowEl) {
+  toggleInviteAdvancedBtnEl.addEventListener('click', () => {
+    const isNowHidden = benchChimeRowEl.classList.toggle('hidden');
+    toggleInviteAdvancedBtnEl.setAttribute('aria-expanded', String(!isNowHidden));
+    toggleInviteAdvancedBtnEl.innerHTML = isNowHidden ? '<span>✦ 展开设置</span>' : '<span>✦ 雅集设置</span>';
+  });
+}
+
+// P2-1：💓 双人指尖同频共振（Heartbeat Touch & 3.5s 双人同按触发「心弦同频共振」奇观）
+const heartbeatResonanceBtnEl = document.getElementById('heartbeat-resonance-btn');
+let lastLocalHeartbeatAt = 0;
+let lastRemoteHeartbeatAt = 0;
+let lastResonanceBannerAt = 0;
+
+function playHeartbeatLubDubSound(isDualResonance = false) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    // 低频心音 lub-dub
+    [0, 0.19].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(idx === 0 ? 78 : 64, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(38, now + offset + 0.14);
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.linearRampToValueAtTime(idx === 0 ? 0.22 : 0.16, now + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.15);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.16);
+    });
+
+    // 若触发双人同频共鸣，叠加空灵泛音和弦
+    if (isDualResonance) {
+      [528, 660, 792].forEach((freq, i) => {
+        const chimeOsc = ctx.createOscillator();
+        const chimeGain = ctx.createGain();
+        chimeOsc.type = 'sine';
+        chimeOsc.frequency.setValueAtTime(freq, now + 0.08 + i * 0.06);
+        chimeGain.gain.setValueAtTime(0.001, now + 0.08 + i * 0.06);
+        chimeGain.gain.linearRampToValueAtTime(0.09, now + 0.14 + i * 0.06);
+        chimeGain.gain.exponentialRampToValueAtTime(0.0008, now + 1.45);
+        chimeOsc.connect(chimeGain);
+        chimeGain.connect(ctx.destination);
+        chimeOsc.start(now + 0.08 + i * 0.06);
+        chimeOsc.stop(now + 1.5);
+      });
+    }
+
+    setTimeout(() => ctx.close().catch(() => {}), 1700);
+  } catch {
+    // 忽略静音环境异常
+  }
+}
+
+function spawnHeartbeatRippleWave(colorHex = '#C85A70', isDualResonance = false) {
+  const wave = document.createElement('div');
+  wave.className = `heartbeat-ripple-wave${isDualResonance ? ' is-dual-resonance' : ''}`;
+  const cx = window.innerWidth / 2;
+  const cy = window.innerHeight / 2;
+  wave.style.left = `${cx}px`;
+  wave.style.top = `${cy}px`;
+  wave.style.setProperty('--wave-color', colorHex || '#C85A70');
+  document.body.appendChild(wave);
+  setTimeout(() => wave.remove(), isDualResonance ? 1900 : 1400);
+}
+
+function checkAndCelebrateDualResonance(peerAlias) {
+  const now = Date.now();
+  if (
+    lastLocalHeartbeatAt > 0 &&
+    lastRemoteHeartbeatAt > 0 &&
+    Math.abs(lastLocalHeartbeatAt - lastRemoteHeartbeatAt) <= 3500 &&
+    now - lastResonanceBannerAt > 4000
+  ) {
+    lastResonanceBannerAt = now;
+    spawnHeartbeatRippleWave('#DAA552', true);
+    playHeartbeatLubDubSound(true);
+    if (navigator.vibrate) {
+      try {
+        navigator.vibrate([60, 50, 90, 50, 140]);
+      } catch {
+        // 忽略震动权限限制
+      }
+    }
+    const partnerName = peerAlias || lastSessionSouvenir.peerAlias || '密友';
+    appendSystemNotice(`✦ 这一瞬，${myProfile.alias} 与 ${partnerName} 指尖心弦同频共振 ✦`);
+    showToast(`💓✨ 心有灵犀！你与「${partnerName}」在同一刻轻叩了心弦`);
+    return true;
+  }
+  return false;
+}
+
+function triggerLocalHeartbeatPulse() {
+  if (!activeRoomId || isSessionTerminated) return;
+  lastLocalHeartbeatAt = Date.now();
+  if (heartbeatResonanceBtnEl) {
+    heartbeatResonanceBtnEl.classList.remove('is-pulsing');
+    void heartbeatResonanceBtnEl.offsetWidth;
+    heartbeatResonanceBtnEl.classList.add('is-pulsing');
+  }
+  spawnHeartbeatRippleWave(myProfile.color || '#C85A70', false);
+  playHeartbeatLubDubSound(false);
+  if (navigator.vibrate) {
+    try {
+      navigator.vibrate([35, 45, 65]);
+    } catch {
+      // 忽略异常
+    }
+  }
+  broadcastEnvelopePacket({
+    kind: 'heartbeat-pulse',
+    senderId: selfId,
+    alias: myProfile.alias,
+    color: myProfile.color || '#C85A70',
+    ts: lastLocalHeartbeatAt
+  });
+  if (!checkAndCelebrateDualResonance()) {
+    showToast('💓 已向对方传递一下指尖心弦脉动（3.5 秒内双方同按将触发心弦同频共振）');
+  }
+}
+
+function handleRemoteHeartbeatPulse(packet) {
+  if (!packet || packet.senderId === selfId || isSessionTerminated) return;
+  lastRemoteHeartbeatAt = Date.now();
+  const senderAlias = packet.alias || '密友';
+  spawnHeartbeatRippleWave(packet.color || '#B85D6F', false);
+  playHeartbeatLubDubSound(false);
+  if (navigator.vibrate) {
+    try {
+      navigator.vibrate([45, 55, 80]);
+    } catch {
+      // 忽略异常
+    }
+  }
+  if (!checkAndCelebrateDualResonance(senderAlias)) {
+    showToast(`💓 「${senderAlias}」轻轻叩响了你的心弦（立即轻触 💓 可达成双人同频共振）`);
+  }
+}
+
+if (heartbeatResonanceBtnEl) {
+  heartbeatResonanceBtnEl.addEventListener('click', triggerLocalHeartbeatPulse);
+}
+
+// P2-2：⏳ 岁月锦囊定时开启密信（设定 1分/5分/15分/今晚零点 后自动启封）
+let currentTimeCapsuleRule = '0'; // '0' | '60' | '300' | '900' | 'midnight'
+const timeCapsuleWrapEl = document.getElementById('time-capsule-wrap');
+const timeCapsuleBtnEl = document.getElementById('time-capsule-btn');
+const timeCapsuleBadgeEl = document.getElementById('time-capsule-badge');
+const timeCapsulePopoverEl = document.getElementById('time-capsule-popover');
+const activeCapsuleTimers = new Map();
+
+function computeNextTimeCapsuleUnlockAt() {
+  if (!currentTimeCapsuleRule || currentTimeCapsuleRule === '0') return 0;
+  if (currentTimeCapsuleRule === 'midnight') {
+    const d = new Date();
+    d.setHours(24, 0, 0, 0);
+    return d.getTime();
+  }
+  const sec = Number(currentTimeCapsuleRule) || 0;
+  return sec > 0 ? Date.now() + sec * 1000 : 0;
+}
+
+function startTimeCapsuleUnlockTimer(msgId, unlockAt) {
+  if (!msgId || !unlockAt || activeCapsuleTimers.has(msgId)) return;
+  const timerId = setInterval(() => {
+    const remainMs = unlockAt - Date.now();
+    const labelEl = document.querySelector(`[data-capsule-msg-id="${CSS.escape(msgId)}"]`);
+    if (remainMs <= 0) {
+      clearInterval(timerId);
+      activeCapsuleTimers.delete(msgId);
+      const targetMsg = messages.find((m) => m.id === msgId);
+      if (targetMsg) {
+        targetMsg.unlockAt = 0;
+        const rowEl = messageListEl
+          ? messageListEl.querySelector(`.msg-row[data-msg-id="${CSS.escape(msgId)}"]`)
+          : null;
+        if (rowEl && typeof spawnWaxSealBreakParticles === 'function') {
+          spawnWaxSealBreakParticles(rowEl);
+        }
+        if (typeof playWaxSealCrackChime === 'function') {
+          playWaxSealCrackChime();
+        }
+        refreshMessageRowInDOM(targetMsg);
+        showToast('⏳✨ 一封岁月锦囊密信已至启封时刻，自动为你显影');
+      }
+      return;
+    }
+    if (labelEl) {
+      const unlockTimeStr = new Date(unlockAt).toLocaleTimeString('zh-CN', { hour12: false });
+      const remainSec = Math.max(1, Math.ceil(remainMs / 1000));
+      const mm = String(Math.floor(remainSec / 60)).padStart(2, '0');
+      const ss = String(remainSec % 60).padStart(2, '0');
+      labelEl.textContent = `将于 ${unlockTimeStr} 自动启封（剩余 ${mm}:${ss}）`;
+    }
+  }, 1000);
+  activeCapsuleTimers.set(msgId, timerId);
+}
+
+if (timeCapsuleBtnEl && timeCapsulePopoverEl) {
+  timeCapsuleBtnEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isNowHidden = timeCapsulePopoverEl.classList.toggle('hidden');
+    timeCapsuleBtnEl.setAttribute('aria-expanded', String(!isNowHidden));
+  });
+
+  timeCapsulePopoverEl.querySelectorAll('.capsule-opt-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      currentTimeCapsuleRule = btn.dataset.capsule || '0';
+      timeCapsulePopoverEl.querySelectorAll('.capsule-opt-btn').forEach((item) => {
+        item.classList.toggle('is-active', item === btn);
+      });
+      const isActive = currentTimeCapsuleRule !== '0';
+      timeCapsuleBtnEl.classList.toggle('is-active', isActive);
+      if (timeCapsuleBadgeEl) {
+        if (!isActive) {
+          timeCapsuleBadgeEl.classList.add('hidden');
+          timeCapsuleBadgeEl.textContent = '';
+        } else {
+          const badgeMap = { '60': '1m', '300': '5m', '900': '15m', midnight: '24:00' };
+          timeCapsuleBadgeEl.textContent = badgeMap[currentTimeCapsuleRule] || '';
+          timeCapsuleBadgeEl.classList.remove('hidden');
+        }
+      }
+      timeCapsulePopoverEl.classList.add('hidden');
+      timeCapsuleBtnEl.setAttribute('aria-expanded', 'false');
+      showToast(
+        isActive
+          ? `⏳ 已开启岁月锦囊模式（发送的消息将在设定时刻自动启封）`
+          : '已关闭岁月锦囊定时模式'
+      );
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (timeCapsuleWrapEl && !timeCapsuleWrapEl.contains(e.target)) {
+      timeCapsulePopoverEl.classList.add('hidden');
+      timeCapsuleBtnEl.setAttribute('aria-expanded', 'false');
+    }
+  });
+}
+
+// P2-3：🌌 散席纪念书签与密函信笺 4 款东方典藏花笺版式切换
+document.querySelectorAll('.souvenir-theme-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const themeKey = chip.dataset.artTheme || 'mist-cyan';
+    if (!ORIENTAL_ART_THEMES[themeKey]) return;
+    currentArtGalleryTheme = themeKey;
+    document.querySelectorAll('.souvenir-theme-chip').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.artTheme === themeKey);
+    });
+    renderInvitationPosterCanvas();
+    showToast(`🌌 已切换为「${ORIENTAL_ART_THEMES[themeKey].name}」典藏花笺版式`);
+  });
 });
 
 // ==================== 应用启动入口：检查 URL #room=<房间ID> ====================
