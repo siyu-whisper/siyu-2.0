@@ -6474,6 +6474,7 @@ function setPrivacyShieldState(active) {
   document.title = isPrivacyShieldActive ? 'QuickNotes · 个人工作备忘录' : DEFAULT_DOC_TITLE;
 
   if (isPrivacyShieldActive) {
+    const shieldTitleEl = document.getElementById('shield-title');
     if (shieldErrorTextEl) shieldErrorTextEl.classList.add('hidden');
     if (shieldPasswordInputEl) {
       shieldPasswordInputEl.value = '';
@@ -6481,28 +6482,34 @@ function setPrivacyShieldState(active) {
     }
     if (!hasRoomPasscodeForShield()) {
       shieldNeedsPasswordSetup = true;
+      if (shieldTitleEl) {
+        shieldTitleEl.textContent = '私语 · 防窥雾障已开启';
+      }
       if (shieldDescEl) {
-        shieldDescEl.textContent = '当前为随机链接房间，首次落锁请设置一个本房间防窥密码（解锁时需输入此密码）：';
+        shieldDescEl.textContent = '由于本次是免密进入，对话已为你隐入毛玻璃雾障。不填密码可直接点击下方按钮返回私语；若需密码锁屏，也可在此设定一个临时口令：';
       }
       if (shieldPasswordInputEl) {
-        shieldPasswordInputEl.placeholder = '请设置防窥解锁密码...';
+        shieldPasswordInputEl.placeholder = '可选：在此输入即可设定临时锁屏口令...';
       }
       if (unlockShieldBtnTextEl) {
-        unlockShieldBtnTextEl.textContent = '确认设密并落锁';
+        unlockShieldBtnTextEl.textContent = '直接揭开雾障 · 回到私语';
       }
     } else {
       shieldNeedsPasswordSetup = false;
+      if (shieldTitleEl) {
+        shieldTitleEl.textContent = '私语 · 雾隐防窥已落锁';
+      }
       if (shieldDescEl) {
         shieldDescEl.textContent =
           isCurrentBenchRoom || (activeRoomId && activeRoomId.startsWith('bench_'))
-            ? '当前对话已被多层毛玻璃锁闭。请输入进入本房间的专属密令后解锁：'
-            : '当前对话已被多层毛玻璃锁闭。请输入刚才设置的房间防窥密码后解锁：';
+            ? '当前对话已被多层毛玻璃锁闭。请输入进入本房间的专属暗语密令后解锁：'
+            : '当前对话已被多层毛玻璃锁闭。请输入你方才设定的本房间防窥口令后解锁：';
       }
       if (shieldPasswordInputEl) {
-        shieldPasswordInputEl.placeholder = '请输入入房间的密令 / 密码...';
+        shieldPasswordInputEl.placeholder = '请输入入房间的密令 / 防窥口令...';
       }
       if (unlockShieldBtnTextEl) {
-        unlockShieldBtnTextEl.textContent = '验证密码并回到私语';
+        unlockShieldBtnTextEl.textContent = '验证口令并回到私语';
       }
     }
     setTimeout(() => {
@@ -6528,23 +6535,29 @@ async function handleShieldUnlockOrSetup() {
 
   if (shieldNeedsPasswordSetup) {
     if (!typed) {
-      triggerShieldError('⚠️ 请先设置一个防窥解锁密码');
+      // 免密房间未输入任何口令时，点击按钮直接揭开防窥雾障返回对话
+      setPrivacyShieldState(false);
+      showToast('🍃 已揭开防窥雾障，回到私语');
       return;
     }
     customSessionLockPassword = typed;
     shieldNeedsPasswordSetup = false;
+    const shieldTitleEl = document.getElementById('shield-title');
+    if (shieldTitleEl) {
+      shieldTitleEl.textContent = '私语 · 雾隐防窥已落锁';
+    }
     if (shieldErrorTextEl) shieldErrorTextEl.classList.add('hidden');
     if (shieldPasswordInputEl) {
       shieldPasswordInputEl.value = '';
-      shieldPasswordInputEl.placeholder = '请输入房间防窥密码解锁...';
+      shieldPasswordInputEl.placeholder = '请输入方才设定的防窥口令解锁...';
     }
     if (shieldDescEl) {
-      shieldDescEl.textContent = '防窥密码已生效。请输入刚才设置的房间密码以解锁回到私语：';
+      shieldDescEl.textContent = '防窥口令已生效并落锁。请输入刚才设定的临时口令以解锁回到私语：';
     }
     if (unlockShieldBtnTextEl) {
-      unlockShieldBtnTextEl.textContent = '验证密码并回到私语';
+      unlockShieldBtnTextEl.textContent = '验证口令并回到私语';
     }
-    showToast('🛡️ 防窥密码已设定，输入密码即可解锁');
+    showToast('🛡️ 临时防窥口令已设定并落锁');
     return;
   }
 
@@ -6605,6 +6618,12 @@ if (shieldPasswordInputEl) {
   });
   shieldPasswordInputEl.addEventListener('input', () => {
     if (shieldErrorTextEl) shieldErrorTextEl.classList.add('hidden');
+    if (shieldNeedsPasswordSetup && unlockShieldBtnTextEl) {
+      const hasVal = shieldPasswordInputEl.value.trim().length > 0;
+      unlockShieldBtnTextEl.textContent = hasVal
+        ? '设定此口令并落锁'
+        : '直接揭开雾障 · 回到私语';
+    }
   });
 }
 if (toggleShieldPwdVisBtn && shieldPasswordInputEl) {
