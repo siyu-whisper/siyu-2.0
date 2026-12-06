@@ -4946,30 +4946,28 @@ function terminateAndBurnSession({ notifyPeer = true, mode = 'burned', maxCap = 
 
   if (terminatedTitleEl && terminatedDescEl) {
     if (mode === 'expired') {
-      terminatedTitleEl.textContent = '该长椅或密函已彻底销毁失效';
-      terminatedDescEl.textContent = '原加密房间与旧密钥已被彻底销毁作废，不可再次重回。请重新创建新的专属密钥或新会话。';
+      terminatedTitleEl.textContent = '旧约已散';
+      terminatedDescEl.textContent = '原密函与密钥已化作青烟，请开启一段新的私语。';
       if (rejoinBenchBtn) rejoinBenchBtn.classList.add('hidden');
       if (recreateKeyBtn) recreateKeyBtn.classList.remove('hidden');
-      showToast('该房间与旧密钥已被彻底销毁失效，请重新创建新密钥');
+      showToast('该房间与旧密钥已被彻底销毁失效，请重新创建新密令');
     } else if (mode === 'full') {
-      terminatedTitleEl.textContent = '房间人数已满';
-      terminatedDescEl.textContent = `当前加密会话人数已达上限（最多 ${maxCap} 人），无法加入。`;
+      terminatedTitleEl.textContent = '长椅已满';
+      terminatedDescEl.textContent = `当前私语空间已达 ${maxCap} 人上限。`;
       if (rejoinBenchBtn) rejoinBenchBtn.classList.add('hidden');
       if (recreateKeyBtn) recreateKeyBtn.classList.add('hidden');
       showToast(`无法加入：房间人数已满（上限 ${maxCap} 人）`);
     } else if (mode === 'scattered') {
-      terminatedTitleEl.textContent = '聊天记录已清空（保留暗语）';
-      terminatedDescEl.textContent = '本次会话内存已归零清空，你们仍可随时凭相同暗语重连。';
+      terminatedTitleEl.textContent = '字句归风';
+      terminatedDescEl.textContent = '此刻私语已随风散去，长椅仍在原地候你们归来。';
       if (rejoinBenchBtn && lastPreservedRoomInfo) {
         rejoinBenchBtn.classList.remove('hidden');
       }
       if (recreateKeyBtn) recreateKeyBtn.classList.add('hidden');
-      showToast('🧹 已清空当前会话记录（保留暗语约定）');
+      showToast('🧹 已清空当前会话记录（保留长椅密令）');
     } else {
-      terminatedTitleEl.textContent = '会话与旧密钥已彻底销毁';
-      terminatedDescEl.textContent = snapshotIsBench
-        ? '双方内存中的消息与原长椅密钥已永久销毁作废，不可再次重回原长椅。请重新创建新的专属密钥。'
-        : '双方内存中的消息、文件与密钥已全部归零，原邀请链接已永久作废。';
+      terminatedTitleEl.textContent = '旧钥已焚';
+      terminatedDescEl.textContent = '此间字句与旧密令皆化青烟，一切彻底归零。';
       if (rejoinBenchBtn) {
         rejoinBenchBtn.classList.add('hidden');
       }
@@ -7237,7 +7235,8 @@ if (downloadPosterBtn && invitationPosterCanvasEl) {
 
 function updateSouvenirTicketDOM() {
   if (sessionSummaryPillEl) {
-    sessionSummaryPillEl.textContent = `${lastSessionSouvenir.selfAlias} ⇄ ${lastSessionSouvenir.peerAlias} · 共叙 ${lastSessionSouvenir.durationMinutes} 分钟 · ${lastSessionSouvenir.messageCount} 句私语已归零`;
+    sessionSummaryPillEl.textContent = `${lastSessionSouvenir.selfAlias} ⇄ ${lastSessionSouvenir.peerAlias} · ${lastSessionSouvenir.messageCount} 句归零`;
+    sessionSummaryPillEl.title = `${lastSessionSouvenir.selfAlias} ⇄ ${lastSessionSouvenir.peerAlias} · 共叙 ${lastSessionSouvenir.durationMinutes} 分钟 · ${lastSessionSouvenir.messageCount} 句私语已归零`;
   }
 }
 
@@ -7967,14 +7966,14 @@ window.addEventListener('keydown', (e) => {
 
 // ==================== 17. P1 补充完善 & P2 情感温度与东方美学典藏（💓指尖同频共振 / ⏳岁月锦囊定时密信 / 🌌四款典藏花笺版式 / ✦雅集设置折叠） ====================
 
-// P1-3 补充：密函抽屉「✦ 雅集设置」展开/收起
+// P1-3 补充：密函抽屉「更多设置」滑块图标展开/收起
 const toggleInviteAdvancedBtnEl = document.getElementById('toggle-invite-advanced-btn');
 const benchChimeRowEl = document.querySelector('#invite-bar .bench-chime-row');
 if (toggleInviteAdvancedBtnEl && benchChimeRowEl) {
   toggleInviteAdvancedBtnEl.addEventListener('click', () => {
     const isNowHidden = benchChimeRowEl.classList.toggle('hidden');
     toggleInviteAdvancedBtnEl.setAttribute('aria-expanded', String(!isNowHidden));
-    toggleInviteAdvancedBtnEl.innerHTML = isNowHidden ? '<span>✦ 展开设置</span>' : '<span>✦ 雅集设置</span>';
+    toggleInviteAdvancedBtnEl.classList.toggle('is-active', !isNowHidden);
   });
 }
 

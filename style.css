@@ -225,7 +225,7 @@ body {
   align-items: center;
   text-align: center;
   position: relative;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .landing-top-row {
@@ -3082,14 +3082,14 @@ body {
   left: 50%;
   transform: translateX(-50%) translateY(4px);
   width: max-content;
-  max-width: 250px;
+  max-width: 236px;
   padding: 8px 12px;
   border-radius: 12px;
-  background: rgba(34, 37, 46, 0.94);
+  background: rgba(34, 37, 46, 0.95);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 10px 28px rgba(15, 20, 30, 0.25);
+  box-shadow: 0 10px 28px rgba(15, 20, 30, 0.28);
   color: #F5F6FA;
   font-family: var(--font-sans);
   font-size: 11.5px;
@@ -3101,7 +3101,7 @@ body {
   opacity: 0;
   visibility: hidden;
   transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
-  z-index: 999;
+  z-index: 1200;
 }
 
 .help-tip-badge:hover[data-tip]::after,
@@ -3109,6 +3109,44 @@ body {
   opacity: 1;
   visibility: visible;
   transform: translateX(-50%) translateY(0);
+}
+
+/* 右侧边缘的 ? 徽标（首页画框右下角、长椅行右侧）：向卡片内侧左方展开，杜绝右侧裁切 */
+.caption-with-tip .help-tip-badge[data-tip]::after,
+.bench-entry-row .help-tip-badge[data-tip]::after,
+.help-tip-badge.tip-align-right[data-tip]::after {
+  left: auto;
+  right: 0;
+  transform: translateY(4px);
+}
+
+.caption-with-tip .help-tip-badge:hover[data-tip]::after,
+.caption-with-tip .help-tip-badge:focus[data-tip]::after,
+.bench-entry-row .help-tip-badge:hover[data-tip]::after,
+.bench-entry-row .help-tip-badge:focus[data-tip]::after,
+.help-tip-badge.tip-align-right:hover[data-tip]::after,
+.help-tip-badge.tip-align-right:focus[data-tip]::after {
+  transform: translateY(0);
+}
+
+/* 顶部/左侧区域的 ? 徽标（弹窗标题、密令标签、密函抽屉）：向右下方展开，杜绝顶部或左侧裁切 */
+.bench-modal-title-wrap .help-tip-badge[data-tip]::after,
+.bench-label-with-tip .help-tip-badge[data-tip]::after,
+#invite-format-tip[data-tip]::after {
+  bottom: auto;
+  top: calc(100% + 9px);
+  left: 0;
+  right: auto;
+  transform: translateY(-4px);
+}
+
+.bench-modal-title-wrap .help-tip-badge:hover[data-tip]::after,
+.bench-modal-title-wrap .help-tip-badge:focus[data-tip]::after,
+.bench-label-with-tip .help-tip-badge:hover[data-tip]::after,
+.bench-label-with-tip .help-tip-badge:focus[data-tip]::after,
+#invite-format-tip:hover[data-tip]::after,
+#invite-format-tip:focus[data-tip]::after {
+  transform: translateY(0);
 }
 
 /* ==================== 11. 左侧栏阅后即焚弹出小列表 (.rail-burn-popover) ==================== */
@@ -4088,43 +4126,127 @@ body.theme-noir-dark .time-capsule-title {
   color: var(--text-secondary);
 }
 
-/* P2-3：散席纪念票根与密函信笺 4 套东方画廊典藏版式切换栏 */
-.souvenir-theme-bar {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 4px 0 8px;
+/* P2-3 & 极简符号化升级：无字东方色点 + 圆形线性符号坞 */
+#session-summary-pill {
+  white-space: nowrap;
+  max-width: 245px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.souvenir-theme-label {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.souvenir-theme-chip {
-  padding: 4px 10px;
-  border-radius: 999px;
+.symbol-circle-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
   border: 1px solid var(--glass-outer-border);
   background: var(--glass-composer-bg);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  transition: all 0.16s ease;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 10px rgba(20, 28, 36, 0.05);
 }
 
-.souvenir-theme-chip:hover {
-  border-color: var(--brand-primary);
-  color: var(--text-primary);
+.symbol-circle-btn svg {
+  width: 17px;
+  height: 17px;
 }
 
-.souvenir-theme-chip.is-active {
-  background: var(--brand-primary);
+.symbol-circle-btn:hover {
+  color: var(--text-main);
+  background: var(--glass-frosted-strong);
   border-color: var(--brand-primary);
-  color: #fff;
-  font-weight: 500;
+  transform: translateY(-1px);
 }
+
+.bubble-palette-btn.symbol-only {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.farewell-minimal-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.farewell-symbol-dock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-outer-border);
+  background: var(--glass-inner-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.souvenir-dots-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio-dots-bar {
+  justify-content: center;
+  margin: 4px 0 10px;
+}
+
+.art-dot-symbol {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--dot-c, #3F6B61);
+  border: 1.5px solid var(--dot-b, rgba(255, 255, 255, 0.72));
+  box-shadow: 0 2px 6px rgba(15, 20, 28, 0.16);
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.art-dot-symbol:hover {
+  transform: scale(1.18);
+}
+
+.art-dot-symbol.is-active {
+  background: var(--dot-c, #3F6B61);
+  border-color: var(--dot-b, #fff);
+  transform: scale(1.22);
+  box-shadow: 0 0 0 2.5px rgba(63, 107, 97, 0.34), 0 3px 8px rgba(15, 20, 28, 0.22);
+}
+
+.farewell-dock-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--glass-outer-border);
+  opacity: 0.75;
+}
+
+.farewell-symbol-dock .symbol-circle-btn {
+  width: 32px;
+  height: 32px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.farewell-symbol-dock .symbol-circle-btn:hover {
+  background: var(--glass-composer-bg);
+  border-color: var(--glass-outer-border);
+}
+
 
 
 

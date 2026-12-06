@@ -111,15 +111,18 @@
               <span>凭专属密令 · 去我们的长椅</span>
               <span id="landing-bench-waiting-dot" class="bench-waiting-dot hidden" title="微风已至 · TA 正候你"></span>
             </button>
-            <button id="paste-poetic-invite-btn" type="button" class="poetic-paste-quick-btn" title="复制好友发来的诗意赴约口令或密函链接后，点击此处一键直达房间">
-              <span>📋 粘贴赴约口令</span>
+            <button id="paste-poetic-invite-btn" type="button" class="symbol-circle-btn" title="粘贴好友发来的诗意赴约口令或密函链接一键进房" aria-label="粘贴赴约口令">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                <rect x="9" y="2" width="6" height="4" rx="1"/>
+                <path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M9 12h6M9 16h4" stroke-linecap="round"/>
+              </svg>
             </button>
-            <span class="help-tip-badge" tabindex="0" data-tip="约定同一个专属密令，无需每次发送链接，随时输入密令即可进入同一个私密房间；也可直接粘贴好友发来的诗意赴约口令一键进房。">?</span>
+            <span class="help-tip-badge tip-align-right" tabindex="0" data-tip="约定同一个专属密令，随时输入即可进入同一个私密长椅；点击左侧粘贴图标可直接解析好友发来的赴约口令一键进房。">?</span>
           </div>
 
-          <!-- P0-1：本机信任长椅免输书签（一键回座） -->
+          <!-- P0-1：本机信任长椅免输书签（极简胶囊行） -->
           <div id="landing-saved-benches-wrap" class="saved-benches-wrap hidden" aria-label="本机常驻长椅一键回座">
-            <div class="saved-benches-label">🪑 常驻长椅 · 免输一键回座：</div>
             <div id="landing-saved-benches-list" class="saved-benches-list"></div>
           </div>
         </div>
@@ -267,12 +270,18 @@
                 <div class="room-title-line">
                   <span id="room-display-title" class="room-display-title">私语长椅</span>
                   <div class="alias-pill-wrap">
-                    <button id="self-alias-btn" type="button" class="self-alias-btn" title="点击修改代号，右侧色点可切换你的专属莫兰迪气泡颜色">
+                    <button id="self-alias-btn" type="button" class="self-alias-btn" title="点击修改代号，右侧色环可切换你的专属莫兰迪气泡颜色">
                       <span class="alias-dot" id="self-alias-dot"></span>
                       <span id="self-alias-text">我的代号：听风</span>
                     </button>
-                    <button id="cycle-bubble-color-btn" type="button" class="bubble-palette-btn" title="切换我的专属莫兰迪毛玻璃气泡色调">
-                      🎨 换色
+                    <button id="cycle-bubble-color-btn" type="button" class="bubble-palette-btn symbol-only" title="切换我的专属莫兰迪毛玻璃气泡色调" aria-label="切换气泡色调">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" width="13" height="13">
+                        <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>
+                        <circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>
+                        <circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>
+                        <circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>
+                        <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
                     </button>
                     <div id="alias-edit-box" class="alias-edit-box hidden">
                       <input id="alias-edit-input" type="text" class="alias-edit-input" maxlength="8" placeholder="输入代号" aria-label="输入临时代号" />
@@ -316,30 +325,40 @@
                 </svg>
               </button>
 
-              <!-- P0-3：顶栏常驻双人同频环境声景胶囊菜单（即使密函栏收起也可随时一键共听夜雨/围炉） -->
+              <!-- P0-3：顶栏常驻双人同频环境声景（统一极简线性符号） -->
               <div class="topbar-pop-wrap" id="topbar-soundscape-wrap">
-                <button id="topbar-soundscape-btn" type="button" class="header-feather-btn soundscape-quick-btn" title="双人同频共听声景（夜雨 / 竹风 / 围炉 / 颂钵）" aria-label="双人共听声景" aria-expanded="false">
-                  <span id="topbar-soundscape-icon">🎧</span>
-                  <span id="topbar-soundscape-label" class="topbar-soundscape-label">声景</span>
+                <button id="topbar-soundscape-btn" type="button" class="header-feather-btn" title="双人同频共听声景（夜雨 / 竹风 / 围炉 / 颂钵）" aria-label="双人共听声景" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                    <path d="M3 18v-6a9 9 0 0 1 18 0v6" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <span id="topbar-soundscape-icon" class="hidden"></span>
+                  <span id="topbar-soundscape-label" class="hidden"></span>
                 </button>
                 <div id="topbar-soundscape-popover" class="topbar-soundscape-popover hidden" role="menu" aria-label="选择双人同频声景">
-                  <div class="rail-popover-head">🎧 双人同频共听声景</div>
-                  <button type="button" class="soundscape-chip soundscape-menu-item is-active" data-sound="off">🔇 静音（关闭声景）</button>
-                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="rain">🌧️ 江南夜雨（同频助眠）</button>
-                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="bamboo">🍃 竹林听风（清幽白噪）</button>
-                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="hearth">🔥 围炉夜话（松柴暖火）</button>
-                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="bowl">🔔 空谷颂钵（冥想泛音）</button>
+                  <div class="rail-popover-head">双人同频共听声景</div>
+                  <button type="button" class="soundscape-chip soundscape-menu-item is-active" data-sound="off">静音（关闭声景）</button>
+                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="rain">🌧️ 江南夜雨</button>
+                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="bamboo">🍃 竹林听风</button>
+                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="hearth">🔥 围炉夜话</button>
+                  <button type="button" class="soundscape-chip soundscape-menu-item" data-sound="bowl">🔔 空谷颂钵</button>
                 </div>
               </div>
 
-              <!-- P0-4：窗口失焦自动防窥雾化开关 -->
+              <!-- P0-4：窗口失焦自动防窥雾化开关（统一极简线性符号） -->
               <button id="auto-blur-unfocus-btn" type="button" class="header-feather-btn is-active" title="窗口失焦自动防窥起雾：已开启（切出窗口或旁人经过时自动模糊对话）" aria-pressed="true">
-                <span>🌫️</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" stroke-linecap="round" stroke-linejoin="round"/>
+                  <line x1="1" y1="1" x2="23" y2="23" stroke-linecap="round"/>
+                </svg>
               </button>
 
-              <!-- P1-3：禅意净空沉浸模式（一键收起周边次要控件，仅留纯净私语画布，快捷键 Alt+Z） -->
+              <!-- P1-3：禅意净空沉浸模式（统一极简线性符号，快捷键 Alt+Z） -->
               <button id="zen-mode-toggle-btn" type="button" class="header-feather-btn" title="禅意净空模式（Alt+Z）：隐藏周边次要控件，沉浸于纯粹双人对话" aria-pressed="false">
-                <span>🧘</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                  <circle cx="12" cy="12" r="8.5" stroke-dasharray="3 2"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
               </button>
 
               <button id="toggle-search-btn" type="button" class="header-feather-btn" title="搜索当前内存中的对话" aria-label="搜索消息">
@@ -381,11 +400,24 @@
                   <input id="invite-link-input" type="text" class="invite-url-input" readonly aria-label="房间邀请链接或专属密令" />
                 </div>
                 <button id="copy-link-btn" type="button" class="copy-link-btn">复制密函链接</button>
-                <button id="open-card-studio-btn" type="button" class="glass-secondary-btn" title="生成东方画廊密函信笺海报与诗意口令">
-                  <span>📜 密函信笺</span>
+                <button id="open-card-studio-btn" type="button" class="header-feather-btn" title="东方画廊密函信笺与诗意赴约口令" aria-label="密函信笺工坊">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                    <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" stroke-linecap="round" stroke-linejoin="round"/>
+                    <polyline points="22,6 12,13 2,6" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
                 </button>
-                <button id="toggle-invite-advanced-btn" type="button" class="glass-secondary-btn" title="展开/收起风铃守候、声景与人数上限设置" aria-expanded="true">
-                  <span>✦ 雅集设置</span>
+                <button id="toggle-invite-advanced-btn" type="button" class="header-feather-btn" title="展开/收起风铃、声景与人数设置" aria-label="更多房间设置" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                    <line x1="4" y1="21" x2="4" y2="14" stroke-linecap="round"/>
+                    <line x1="4" y1="10" x2="4" y2="3" stroke-linecap="round"/>
+                    <line x1="12" y1="21" x2="12" y2="12" stroke-linecap="round"/>
+                    <line x1="12" y1="8" x2="12" y2="3" stroke-linecap="round"/>
+                    <line x1="20" y1="21" x2="20" y2="16" stroke-linecap="round"/>
+                    <line x1="20" y1="12" x2="20" y2="3" stroke-linecap="round"/>
+                    <line x1="1" y1="14" x2="7" y2="14" stroke-linecap="round"/>
+                    <line x1="9" y1="8" x2="15" y2="8" stroke-linecap="round"/>
+                    <line x1="17" y1="16" x2="23" y2="16" stroke-linecap="round"/>
+                  </svg>
                 </button>
                 <label class="max-peers-control" for="max-peers-select" title="设置房间最大允许进入人数（2~5人）">
                   <span class="max-peers-label">人数</span>
@@ -398,8 +430,8 @@
                 </label>
               </div>
 
-              <!-- 风铃守候 + 东方共听声景栏 -->
-              <div class="bench-chime-row">
+              <!-- 风铃守候 + 东方共听声景栏（默认收起，保持顶栏极简，点上方滑块图标展开） -->
+              <div class="bench-chime-row hidden">
                 <button id="wind-chime-btn" type="button" class="wind-chime-btn" title="挂起风铃后，对方一旦进入长椅，将立即响起风铃清音">
                   <span class="chime-icon" aria-hidden="true">🎐</span>
                   <span id="wind-chime-btn-text">挂起风铃</span>
@@ -598,49 +630,56 @@
                 </button>
                 <input id="generic-file-input" type="file" accept="*/*" class="hidden" />
 
-                <!-- P0-2：深夜走心灵魂发问签（36问 / 微醺真心话盲盒） -->
+                <!-- P0-2：深夜走心灵魂发问签（统一极简线性符号） -->
                 <div class="soul-prompt-wrap" id="soul-prompt-wrap">
                   <button id="soul-prompt-btn" type="button" class="tool-btn soul-prompt-btn" title="抽取深夜走心话题签（亲密36问 / 微醺真心话）" aria-label="抽取走心话题签" aria-expanded="false">
-                    <span>🃏</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                      <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" stroke-linecap="round" stroke-linejoin="round"/>
+                      <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
                   </button>
                   <div id="soul-prompt-popover" class="soul-prompt-popover hidden" role="dialog" aria-label="走心话题盲盒">
                     <div class="soul-popover-header">
                       <span class="soul-popover-title">✦ 深夜走心话题签</span>
                       <div class="soul-cat-tabs" role="tablist">
-                        <button type="button" class="soul-cat-tab is-active" data-cat="icebreak">🌙 破冰</button>
-                        <button type="button" class="soul-cat-tab" data-cat="intimacy36">💞 36问</button>
-                        <button type="button" class="soul-cat-tab" data-cat="latenight">🍷 微醺</button>
-                        <button type="button" class="soul-cat-tab" data-cat="soul">🌌 灵魂</button>
+                        <button type="button" class="soul-cat-tab is-active" data-cat="icebreak">破冰</button>
+                        <button type="button" class="soul-cat-tab" data-cat="intimacy36">36问</button>
+                        <button type="button" class="soul-cat-tab" data-cat="latenight">微醺</button>
+                        <button type="button" class="soul-cat-tab" data-cat="soul">灵魂</button>
                       </div>
                     </div>
                     <div id="soul-card-preview" class="soul-card-preview">
                       “如果今晚可以毫无顾忌地向对方提一个问题，你最想问什么？”
                     </div>
                     <div class="soul-popover-actions">
-                      <button id="draw-next-soul-btn" type="button" class="soul-btn-ghost">🎲 换一签</button>
-                      <button id="send-soul-prompt-btn" type="button" class="soul-btn-primary">✨ 投递此话题</button>
+                      <button id="draw-next-soul-btn" type="button" class="soul-btn-ghost">换一签</button>
+                      <button id="send-soul-prompt-btn" type="button" class="soul-btn-primary">投递此问</button>
                     </div>
                   </div>
                 </div>
 
-                <!-- P2-1：💓 双人指尖同频共振（轻触向对方传递心弦脉搏，3.5秒内双方同按触发全屏星河同频奇观） -->
-                <button id="heartbeat-resonance-btn" type="button" class="tool-btn heartbeat-touch-btn" title="💓 指尖同频：轻触向 TA 传递一下心弦脉动；若 3.5 秒内双方同时轻触，将触发「心弦同频共振」微光奇观" aria-label="指尖同频共振">
-                  <span>💓</span>
+                <!-- P2-1：双人指尖同频共振（统一极简线性心弦符号） -->
+                <button id="heartbeat-resonance-btn" type="button" class="tool-btn heartbeat-touch-btn" title="指尖同频：轻触向 TA 传递一下心弦脉动；3.5 秒内双方同触将触发同频共振" aria-label="指尖同频共振">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
                 </button>
 
-                <!-- P2-2：⏳ 岁月锦囊定时开启密信（设定倒计时或今晚零点后方可启封阅读） -->
+                <!-- P2-2：岁月锦囊定时开启密信（统一极简线性沙漏符号） -->
                 <div class="time-capsule-wrap" id="time-capsule-wrap">
-                  <button id="time-capsule-btn" type="button" class="tool-btn time-capsule-btn" title="⏳ 岁月锦囊：发送定时启封的时间胶囊密信" aria-label="定时时间胶囊" aria-expanded="false">
-                    <span>⏳</span>
+                  <button id="time-capsule-btn" type="button" class="tool-btn time-capsule-btn" title="岁月锦囊：发送定时启封的时间胶囊密信" aria-label="定时时间胶囊" aria-expanded="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                      <path d="M5 3h14M5 21h14M7 3v4.5a5 5 0 0 0 2.5 4.33l2.5 1.34 2.5-1.34A5 5 0 0 0 17 7.5V3M7 21v-4.5a5 5 0 0 1 2.5-4.33L12 10.83l2.5 1.34A5 5 0 0 1 17 16.5V21" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
                     <span id="time-capsule-badge" class="time-capsule-badge hidden"></span>
                   </button>
                   <div id="time-capsule-popover" class="time-capsule-popover hidden" role="menu" aria-label="选择岁月锦囊启封时间">
-                    <div class="rail-popover-head">⏳ 岁月锦囊 · 定时启封密信</div>
-                    <button type="button" class="capsule-opt-btn is-active" data-capsule="0">关闭（立即显影）</button>
-                    <button type="button" class="capsule-opt-btn" data-capsule="60">⏳ 1 分钟后启封</button>
-                    <button type="button" class="capsule-opt-btn" data-capsule="300">⏳ 5 分钟后启封</button>
-                    <button type="button" class="capsule-opt-btn" data-capsule="900">⏳ 15 分钟后启封</button>
-                    <button type="button" class="capsule-opt-btn" data-capsule="midnight">🌙 今晚零点 (24:00) 启封</button>
+                    <div class="rail-popover-head">岁月锦囊 · 定时启封</div>
+                    <button type="button" class="capsule-opt-btn is-active" data-capsule="0">立即显影（默认）</button>
+                    <button type="button" class="capsule-opt-btn" data-capsule="60">1 分钟后启封</button>
+                    <button type="button" class="capsule-opt-btn" data-capsule="300">5 分钟后启封</button>
+                    <button type="button" class="capsule-opt-btn" data-capsule="900">15 分钟后启封</button>
+                    <button type="button" class="capsule-opt-btn" data-capsule="midnight">今晚零点 (24:00) 启封</button>
                   </div>
                 </div>
               </div>
@@ -729,31 +768,44 @@
           </div>
         </div>
 
-        <div class="landing-actions">
-          <button id="rejoin-bench-btn" type="button" class="bench-entry-btn hidden">
-            <span>🪑 重新回到这张长椅</span>
+        <div class="landing-actions farewell-minimal-actions">
+          <button id="rejoin-bench-btn" type="button" class="primary-whisper-btn hidden">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+              <path d="M4 15h16M6 15v4M18 15v4M5 11h14a1 1 0 0 1 1 1v3H4v-3a1 1 0 0 1 1-1z" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>重新回到这张长椅</span>
           </button>
 
           <button id="recreate-key-btn" type="button" class="primary-whisper-btn hidden">
-            <span>🔑 重新创建新的专属密钥 / 密令</span>
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+              <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>重新创建专属密令</span>
           </button>
 
-          <!-- P2-3：散席纪念票根 4 套东方画廊典藏版式切换 -->
-          <div class="souvenir-theme-bar" role="group" aria-label="选择散席纪念书签典藏版式">
-            <span class="souvenir-theme-label">典藏花笺：</span>
-            <button type="button" class="souvenir-theme-chip is-active" data-art-theme="mist-cyan">🌿 山矾听雨</button>
-            <button type="button" class="souvenir-theme-chip" data-art-theme="twilight-purple">🌸 暮山紫烟</button>
-            <button type="button" class="souvenir-theme-chip" data-art-theme="gilded-noir">✨ 泥金玄夜</button>
-            <button type="button" class="souvenir-theme-chip" data-art-theme="cinnabar-snow">❄️ 霁雪朱砂</button>
+          <!-- 极简符号工具栏：4枚无字东方色点（切换票根花笺） + 纪念票根符号 + 返回首页符号 -->
+          <div class="farewell-symbol-dock" role="group" aria-label="散席纪念与返回">
+            <div class="souvenir-dots-group" role="radiogroup" aria-label="选择纪念书签色调">
+              <button type="button" class="souvenir-theme-chip art-dot-symbol is-active" data-art-theme="mist-cyan" style="--dot-c:#3F6B61" title="花笺：山矾听雨"></button>
+              <button type="button" class="souvenir-theme-chip art-dot-symbol" data-art-theme="twilight-purple" style="--dot-c:#74568A" title="花笺：暮山紫烟"></button>
+              <button type="button" class="souvenir-theme-chip art-dot-symbol" data-art-theme="gilded-noir" style="--dot-c:#242B35;--dot-b:#D4AF37" title="花笺：泥金玄夜"></button>
+              <button type="button" class="souvenir-theme-chip art-dot-symbol" data-art-theme="cinnabar-snow" style="--dot-c:#B84A39" title="花笺：霁雪朱砂"></button>
+            </div>
+
+            <span class="farewell-dock-divider" aria-hidden="true"></span>
+
+            <button id="download-souvenir-btn" type="button" class="symbol-circle-btn" title="保存无痕散场纪念书签（不含聊天内容）" aria-label="保存纪念书签">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+
+            <button id="back-home-btn" type="button" class="symbol-circle-btn" title="返回私语首页" aria-label="返回首页">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65">
+                <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1V9.5z" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
           </div>
-
-          <button id="download-souvenir-btn" type="button" class="bench-entry-btn">
-            <span>🎫 保存「无痕散场纪念票根」（不含聊天内容）</span>
-          </button>
-
-          <button id="back-home-btn" type="button" class="bench-entry-btn">
-            <span>返回私语首页</span>
-          </button>
         </div>
       </div>
     </section>
@@ -901,12 +953,12 @@
         </div>
         <button id="close-card-studio-btn" type="button" class="bench-modal-close" aria-label="关闭">✕</button>
       </div>
-      <p class="bench-modal-desc">选择四款东方典藏花笺版式，保存高清密函海报或复制诗意赴约口令发给密友。</p>
-      <div class="souvenir-theme-bar studio-theme-bar" role="group" aria-label="选择密函信笺典藏版式">
-        <button type="button" class="souvenir-theme-chip is-active" data-art-theme="mist-cyan">🌿 山矾听雨</button>
-        <button type="button" class="souvenir-theme-chip" data-art-theme="twilight-purple">🌸 暮山紫烟</button>
-        <button type="button" class="souvenir-theme-chip" data-art-theme="gilded-noir">✨ 泥金玄夜</button>
-        <button type="button" class="souvenir-theme-chip" data-art-theme="cinnabar-snow">❄️ 霁雪朱砂</button>
+      <p class="bench-modal-desc">轻触色点切换东方花笺色调，保存密函信笺或复制赴约口令。</p>
+      <div class="souvenir-dots-group studio-dots-bar" role="radiogroup" aria-label="选择密函信笺色调">
+        <button type="button" class="souvenir-theme-chip art-dot-symbol is-active" data-art-theme="mist-cyan" style="--dot-c:#3F6B61" title="山矾听雨"></button>
+        <button type="button" class="souvenir-theme-chip art-dot-symbol" data-art-theme="twilight-purple" style="--dot-c:#74568A" title="暮山紫烟"></button>
+        <button type="button" class="souvenir-theme-chip art-dot-symbol" data-art-theme="gilded-noir" style="--dot-c:#242B35;--dot-b:#D4AF37" title="泥金玄夜"></button>
+        <button type="button" class="souvenir-theme-chip art-dot-symbol" data-art-theme="cinnabar-snow" style="--dot-c:#B84A39" title="霁雪朱砂"></button>
       </div>
       <div class="studio-preview-wrap">
         <canvas id="invitation-poster-canvas" width="720" height="960" class="invitation-poster-canvas"></canvas>
